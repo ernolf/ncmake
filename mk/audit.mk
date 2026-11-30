@@ -123,7 +123,7 @@
 # What each analyser needs next to it. bundler-config.mjs reads the bundler and its
 # config, report-text.mjs prints; the analyser itself decides what is worth saying.
 # data.mjs reads the generated data of the ncmake repo, the data/ entries.
-consistency_libs = consistency-audit.mjs bundler-config.mjs data.mjs lockfile.mjs report-text.mjs data/appstore.json data/nextcloud-server.json data/node-schedule.json data/tool-configs.json data/spdx-licenses.json data/workflow-scripts.json
+consistency_libs = consistency-audit.mjs bundler-config.mjs data.mjs lockfile.mjs report-text.mjs data/appstore.json data/nextcloud-server.json data/node-schedule.json data/tool-configs.json data/spdx-licenses.json data/workflow-scripts.json data/nextcloud-app-icon.json
 verify_libs      = build-verify.mjs bundler-config.mjs lockfile.mjs report-text.mjs scratch-build.mjs
 changelog_libs   = changelog-lint.mjs data.mjs report-text.mjs data/appstore.json
 compat_libs      = php-compat.mjs report-text.mjs
@@ -892,6 +892,16 @@ screenshot pinned to a release tag of the app's own repository (make version
 moves those along) whose tag is not in the checkout yet is named [i] while its
 file is in the working tree. NO_NETWORK=1 leaves the links unchecked, and the
 report says so.
+
+From Nextcloud 34 on, the app list inlines the SVG of the app icon and removes
+fill declarations from it first; what is left without a fill takes the text
+colour. Where <nextcloud max-version> reaches such a major, the icon the server
+picks from img/ is read as the list draws it, and app-icon-inline is [!] for a
+shape that relies on a removed fill: one without a fill that the list fills, a
+fill inside a <mask> or <pattern>, or shapes of different colours that all
+become the text colour. It names the file and each element with its line. Which
+majors inline, which files the server tries and what it removes is
+data/nextcloud-app-icon.json of ncmake, read from the server's sources.
 
 Findings are marked [!] worth changing, [i] worth knowing, [ok] nothing found,
 and each says which files it was read from. What the checkout does not state is
