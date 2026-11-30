@@ -891,7 +891,10 @@ address to write instead, and an http link that answers over https as well. A
 screenshot pinned to a release tag of the app's own repository (make version
 moves those along) whose tag is not in the checkout yet is named [i] while its
 file is in the working tree. NO_NETWORK=1 leaves the links unchecked, and the
-report says so.
+report says so. A redirect or an error that is known and meant to stay, such as
+a short donation address, is left out once its URL, as info.xml states it, is a
+line of .ncmake/ignore/consistency-audit/link-redirect or link-error; # starts
+a comment.
 
 From Nextcloud 34 on, the app list inlines the SVG of the app icon and removes
 fill declarations from it first; what is left without a fill takes the text
