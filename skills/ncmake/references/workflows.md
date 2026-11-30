@@ -15,9 +15,18 @@ The templates of ernolf/ncmake-workflows, all of them generic:
 | --- | --- |
 | `lint-actions.yml` | runs `make lint-actions`: actionlint, with shellcheck over the `run:` scripts, over every tracked workflow, with the self-hosted runners of Nextcloud as known labels when the repository has no actionlint configuration; a repository without workflows passes |
 | `lint-actions-security.yml` | runs `make lint-actions-security`: zizmor offline over every tracked workflow and action definition; findings of medium and high severity fail, and `ZIZMOR_CODE_SCANNING=true` uploads them to code scanning |
+| `lint-autoloader.yml` | runs `make php-audit`: fails on the `[!]` findings of `autoloader-*`, on `namespace-mismatch`, `psr-0` and `vendor-shadows-server` |
 | `lint-containerfiles.yml` | hadolint, with shellcheck on every `RUN`, over every tracked Containerfile and Dockerfile; a repository without one passes |
+| `lint-deps.yml` | runs `make deps-audit` on push, pull request and every day: fails on a shipped dependency with a published vulnerability at the severity of the repository variable `LINT_DEPS_SEVERITY` (`critical`, `high`, `medium`, `low`, `info`) or above, `high` without it; an advisory without a severity fails at every threshold, and the job summary never shows the advisory text |
+| `lint-info-xml-classes.yml` | runs `make php-audit`: fails on `info-xml-class-missing`, `info-xml-class-wrong-type`, `setup-check-wrong-type` and `repair-expensive-step` |
+| `lint-licences.yml` | runs `make deps-audit NO_ADVISORIES=1`: fails on `licence-incompatible`, `licence-non-free` and `licence-missing` |
 | `lint-markdown.yml` | markdownlint-cli2 over every tracked Markdown file, with the repository's configuration or a default without the rules GitHub Markdown breaks on purpose; a repository without Markdown passes |
+| `lint-migrations.yml` | runs `make php-audit`: fails on the `[!]` findings of the `migration-*` rules, a migration the server stops the install or the update on |
+| `lint-ocp.yml` | runs `make php-audit`: fails on `ocp-missing` and `ocp-since-above-min`; `ocp-removed-soon` and `ocp-deprecated` pass |
+| `lint-openapi.yml` | runs `make php-audit`: fails on `openapi-drift`, compared with the committed `openapi*.json`, so the app needs neither psalm nor openapi-extractor |
 | `lint-php-syntax.yml` | `php -l` over the tracked PHP files outside `vendor/`, `node_modules/` and a path with `{{`, without composer and without `appinfo/info.xml`; the version matrix comes from the `PHP_VERSIONS` variable, a `.php-version` file or the template default |
+| `lint-routes.yml` | runs `make php-audit`: fails on `route-target-missing`, `route-duplicate` and `frontend-url-without-route`, and on `route-unreferenced` once the repository variable `LINT_ROUTES_UNREFERENCED` is `true` (only `true` or `false`; off by default, because a client outside the app calls routes the analyser cannot see) |
+| `lint-secrets.yml` | runs `make secrets-audit SCOPE=history` over the commits of the push or the pull request, the whole history when the base is not reachable; fails on every `[!]` finding, and the log and the summary never show the secret |
 | `lint-shell.yml` | `make lint-shell`: shellcheck and the rule `unset-local` over every tracked shell script, found by extension or by shebang, so extensionless commands are covered; a repository without shell scripts passes |
 | `lint-version.yml` | runs `make lint-version`: fails when `package.json`, `composer.json` or `package-lock.json` states a version other than `appinfo/info.xml`; a repository without `appinfo/info.xml` passes |
 | `lint-vue-imports.yml` | fails when a tracked source file imports the `@nextcloud/vue` root instead of a per-component entry point, which pulls the whole library into the module graph before tree shaking; a repository without a hit passes |
@@ -25,8 +34,11 @@ The templates of ernolf/ncmake-workflows, all of them generic:
 | `lint-yaml.yml` | yamllint over every tracked YAML file, with the repository's configuration or a default made for GitHub workflows; a repository without YAML passes |
 | `backport.yml` | answers a `/backport to <branch>` comment on a pull request with a verified, signed-off pull request that carries its change to that branch; on an open pull request it runs at the merge (see below) |
 | `branch-cleanup.yml` | deletes a merged pull request's head branch if it still exists, a workflow-shipped equivalent of the repository setting |
+| `install-test.yml` | runs `make build` and `make install-test`: the staged app installed, enabled and used on the server images of the lowest and the highest declared major, with its PHPUnit suite against them; a `[!]` finding fails |
 | `release.yml` | builds the release tarball with ncmake and attaches it to the published GitHub release |
 | `workflow-updater.yml` | refreshes the managed workflows on a schedule and opens a pull request when anything changed (see below) |
+
+The gates on `deps-audit`, `php-audit` and `secrets-audit` fail on their own `[!]` findings only, list every place in the job summary, treat a missing report as a failed run and pass a repository without `appinfo/info.xml` (`lint-secrets` runs without it). Their thresholds are repository variables, not template properties, so they change without an updater pull request: `gh variable set LINT_DEPS_SEVERITY -b medium`. A `[!]` finding of `php-audit` that one of them fails on ends with a line naming the workflow, so the local report already shows which check will turn red.
 
 A workflow of the app's own lives in `.ncmake/workflows/<name>.yml`, optionally with `<name>.properties.json` for its description, and is installed into `.github/workflows/` like any template. Dependabot keeps that folder current with `directory: "/.ncmake/workflows"`, which never touches `.github/workflows/`; `make workflows-update` then installs the change. Once such a workflow is generic, it belongs in ernolf/ncmake-workflows.
 
