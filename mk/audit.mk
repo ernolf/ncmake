@@ -123,7 +123,7 @@
 # What each analyser needs next to it. bundler-config.mjs reads the bundler and its
 # config, report-text.mjs prints; the analyser itself decides what is worth saying.
 # data.mjs reads the generated data of the ncmake repo, the data/ entries.
-consistency_libs = consistency-audit.mjs bundler-config.mjs data.mjs lockfile.mjs report-text.mjs data/appstore.json data/nextcloud-server.json data/node-schedule.json data/tool-configs.json data/spdx-licenses.json data/workflow-scripts.json data/nextcloud-app-icon.json
+consistency_libs = consistency-audit.mjs bundler-config.mjs data.mjs lockfile.mjs report-text.mjs data/appstore.json data/nextcloud-server.json data/nextcloud-enterprise.json data/node-schedule.json data/tool-configs.json data/spdx-licenses.json data/workflow-scripts.json data/nextcloud-app-icon.json
 verify_libs      = build-verify.mjs bundler-config.mjs lockfile.mjs report-text.mjs scratch-build.mjs
 changelog_libs   = changelog-lint.mjs data.mjs report-text.mjs data/appstore.json
 compat_libs      = php-compat.mjs report-text.mjs
@@ -915,10 +915,17 @@ fetches beside the analyser: the oldest Nextcloud major still maintained, from
 the server's Maintenance and Release Schedule, the newest released major, from
 the release tags of nextcloud/server, and the major it develops on master, from
 its version.php. A <nextcloud max-version> beyond that names servers nobody has
-run the app on. The Node.js release schedule, from nodejs/Release, tells an
-engines.node that admits only end-of-life Node lines, which is reported with the
-line the release is built on and the oldest line still maintained. The report
-names the source of each.
+run the app on, and a min-version beyond it a release no server installs; a
+min-version above the newest released major that master reaches is a release for
+the major in development and no finding. Below the oldest maintained major,
+data/nextcloud-enterprise.json of ncmake holds the oldest major that still
+receives fixes, read from the pull requests merged into the stable branches of
+nextcloud/server: a min-version from that major on is named [i] as a major that
+receives security backports only for Nextcloud Enterprise customers, one below it
+[i] as a major that has ended. The Node.js release schedule, from
+nodejs/Release, tells an engines.node that admits only end-of-life Node lines,
+which is reported with the line the release is built on and the oldest line
+still maintained. The report names the source of each.
 
 It reads metadata only: no build, no install, no installed dependency tree, no
 bytes, and from the network only the links. That makes it useful on a fresh clone, and on an app that never heard of
