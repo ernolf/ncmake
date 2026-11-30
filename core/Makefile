@@ -1222,7 +1222,16 @@ version: check-app
 	if [ -n "$(gh_slug)" ]; then python3 -c "$$screenshot_tool" "$(gh_slug)" "$$new" || exit 1; fi; \
 	[ -f composer.json ] && sed -i -E "s|(\"version\"[[:space:]]*:[[:space:]]*)\"[0-9A-Za-z.+-]+\"|\1\"$$new\"|" composer.json || true; \
 	[ -f package.json ] && sed -i -E "s|(\"version\"[[:space:]]*:[[:space:]]*)\"[0-9A-Za-z.+-]+\"|\1\"$$new\"|" package.json || true; \
-	if [ -f composer.json ] && [ -f composer.lock ]; then echo "==> Syncing composer.lock ($(RUNTIME))..."; $(php_run) 'composer update --lock' || { echo "composer.lock sync failed" >&2; exit 1; }; fi; \
+	if [ -f composer.json ] && [ -f composer.lock ]; then \
+		bin_dir=$$(python3 -c 'import json;print(json.load(open("composer.json")).get("extra",{}).get("bamarni-bin",{}).get("target-directory","vendor-bin"))' 2>/dev/null); \
+		for lock in "$${bin_dir:-vendor-bin}"/*/composer.lock; do \
+			[ -f "$$lock" ] && git check-ignore -q "$$lock" || continue; \
+			ns="$${lock%/composer.lock}"; \
+			echo "==> Removing the git-ignored $$lock and $$ns/vendor/: the sync resolves $$ns from its composer.json."; \
+			rm -rf "$$lock" "$$ns/vendor"; \
+		done; \
+		echo "==> Syncing composer.lock ($(RUNTIME))..."; $(php_run) 'composer update --lock' || { echo "composer.lock sync failed" >&2; exit 1; }; \
+	fi; \
 	if [ -f package.json ] && [ -f package-lock.json ]; then echo "==> Syncing package-lock.json ($(RUNTIME))..."; $(node_run) 'npm install --package-lock-only' || { echo "package-lock.json sync failed" >&2; exit 1; }; fi; \
 	git add appinfo/info.xml; \
 	[ -f composer.json ] && git add composer.json; [ -f composer.lock ] && git add composer.lock; \
@@ -2981,7 +2990,12 @@ raw.githubusercontent.com or cdn.jsdelivr.net, move to the new tag in the same
 commit, since the App Store caches a screenshot for good under its URL; a path
 that is not in the working tree is reported. Then run make changelog, push the
 branch and open a PR against the branch you started from. RUNTIME= selects the
-container for the lockfile sync.
+container for the lockfile sync. Before it, the composer.lock of a namespace of
+bamarni/composer-bin-plugin (vendor-bin/<name>/, or the target-directory the app
+sets) is removed together with its vendor/ when git ignores it: a lock file left
+from an earlier install no longer matches a changed composer.json, and the app's
+own scripts install the namespaces again during the sync. A tracked lock file
+stays.
 endef
 
 define help_changelog
