@@ -1438,7 +1438,9 @@ Examples:
 The report is written to build/reports/php-audit.txt and
 build/reports/php-audit.json, and the exit code is 0 with or without findings:
 it is 2 when the run itself could not be carried out. What the PHP half read
-stays in build/php-audit.
+stays in build/php-audit. The gates are workflows of ernolf/ncmake-workflows,
+and a [!] finding one of them fails on names it: lint-routes, lint-autoloader,
+lint-info-xml-classes, lint-openapi, lint-migrations and lint-ocp.
 
 JSON=<file> writes the JSON of ARGS=--json to <file> as well, from the same run,
 and the report is printed as without it. The file can lie outside the app; it is
