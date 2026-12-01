@@ -79,7 +79,8 @@
 # packages are held against the licence in appinfo/info.xml, by the licence
 # table lib/licences.json. It reads the advisories from the network, writes its
 # report to build/reports and exits 0 with findings: the gates are workflows of
-# ernolf/ncmake-workflows.
+# ernolf/ncmake-workflows. FIX=1 runs the update each finding names, where the
+# declared constraints allow the fix, and audits again.
 #
 # php-audit asks what the PHP source of the app has and whether the server can
 # load and run it the way the developer manual describes. lib/php-audit.php
@@ -401,6 +402,21 @@ deps_dir = build/deps-audit
 # NO_ADVISORIES=1, or --no-advisories in ARGS, reaches both halves, so the
 # composer half drops the advisories before they are written to build/deps-audit.
 deps_no_advisories = $(if $(or $(filter 1,$(NO_ADVISORIES)),$(filter --no-advisories,$(ARGS))),1)
+# FIX=1 reads the plan the analyser leaves in build/deps-audit/fix.txt, runs one
+# update per package manager over its packages, in the containers make npm and
+# make composer use, and runs the audit again. The plan moves to
+# build/reports/deps-audit-fix.txt first, since the second run clears
+# build/deps-audit; it names what the updates aimed at, the second report what is
+# left. The commands are the ones the findings name: composer resolves against
+# the PHP floor, as make build does.
+deps_fix_plan = build/reports/deps-audit-fix.txt
+deps_fix_cmd  = case $$m in \
+	composer) $(MAKE) -f $(firstword $(MAKEFILE_LIST)) --no-print-directory composer PHP=min ARGS="update $$names --with-dependencies" ;; \
+	npm) $(node_run) '$(node_cd)$(node_npm_setup)npm update '"$$names" ;; \
+	pnpm) $(node_run) '$(node_cd)$(node_pm_setup)pnpm update '"$$names" ;; \
+	yarn) $(node_run) '$(node_cd)$(node_pm_setup)yarn upgrade '"$$names" ;; \
+	yarn-berry) $(node_run) '$(node_cd)$(node_pm_setup)yarn up -R '"$$names" ;; \
+	esac
 
 # == php-audit ==
 # nikic/php-parser has no dependency, so its lib/ is all the PHP half loads: no
@@ -785,6 +801,9 @@ profile-run:
 	$(install_container) --network container:"$$redis" $(install_image):$(install_tag) sh $(profile_dir)/profile.sh '$(app_id)' $(profile_dir)/$(install_tag) $(profile_rounds)
 
 deps-audit: check-app
+ifneq ($(FIX),)
+	@test -z "$(deps_no_advisories)" || { echo "ERROR: FIX=1 updates by the advisories, which NO_ADVISORIES=1 leaves out." >&2; exit 1; }
+endif
 	@$(audit_core)
 	@$(call ncmake_lib_need,$(deps_libs))
 	@echo "==> deps-audit$(if $(strip $(ARGS)), $(ARGS))$(if $(filter 1,$(NO_ADVISORIES)), NO_ADVISORIES=1) (RUNTIME=$(RUNTIME))" >&2
@@ -794,7 +813,19 @@ deps-audit: check-app
 		cp "$(ncmake_lib_dir)/deps-audit.php" $(deps_dir)/ && \
 		$(MAKE) -f $(firstword $(MAKEFILE_LIST)) --no-print-directory deps-audit-composer PHP=min || echo "$$?" >$(deps_dir)/composer.failed; \
 	fi; \
-	$(ncmake_lib_run) '$(call ncmake_lib_guard,deps-audit) DEPS_AUDIT_CMDLINE="$(deps_cmdline)" DEPS_AUDIT_NO_ADVISORIES="$(deps_no_advisories)" node $(ncmake_lib_path)/deps-audit.mjs $(ARGS) $(ncmake_json_arg)'
+	$(ncmake_lib_run) '$(call ncmake_lib_guard,deps-audit) DEPS_AUDIT_CMDLINE="$(deps_cmdline)" DEPS_AUDIT_NO_ADVISORIES="$(deps_no_advisories)" node $(ncmake_lib_path)/deps-audit.mjs $(ARGS) $(ncmake_json_arg)'$(if $(FIX), >/dev/null)
+ifneq ($(FIX),)
+	@test -f $(deps_dir)/fix.txt || { echo "ERROR: the audit left no $(deps_dir)/fix.txt to update by." >&2; exit 1; }; \
+	mv $(deps_dir)/fix.txt $(deps_fix_plan) || exit 1; \
+	if [ ! -s $(deps_fix_plan) ]; then echo "==> FIX=1: no vulnerable dependency whose fix the declared constraints allow" >&2; fi; \
+	for m in composer npm pnpm yarn yarn-berry; do \
+		names=$$(awk -v m=$$m '$$1 == m { print $$2 }' $(deps_fix_plan) | sort -u | paste -sd ' ' -); \
+		[ -n "$$names" ] || continue; \
+		echo "==> FIX=1: $$m, update $$names" >&2; \
+		$(deps_fix_cmd) || exit 1; \
+	done
+	@$(MAKE) -f $(firstword $(MAKEFILE_LIST)) --no-print-directory deps-audit FIX=
+endif
 
 deps-audit-composer:
 	@$(php_run) 'DEPS_AUDIT_NO_ADVISORIES="$(deps_no_advisories)" php $(deps_dir)/deps-audit.php >$(deps_dir)/composer.json 2>$(deps_dir)/composer.err'
@@ -1269,7 +1300,7 @@ It needs podman or docker and the network for the images, about 1.6 GB each.
 endef
 
 define help_deps-audit
-make deps-audit [ARGS="<audit arguments>"] [JSON=<file>] [NO_ADVISORIES=1]
+make deps-audit [ARGS="<audit arguments>"] [JSON=<file>] [NO_ADVISORIES=1] [FIX=1]
 
 Checks whether a dependency that ships has a published vulnerability, or a
 licence the app cannot ship it under. A release
@@ -1357,6 +1388,20 @@ ARGS is passed to the analyser:
 JSON=<file> writes the JSON of ARGS=--json to <file> as well, from the same run,
 and the report is printed as without it. The file can lie outside the app; it is
 replaced once the run is complete, and a run that stops on an error writes none.
+
+FIX=1 writes the lock files: for every vulnerable package whose fixed release
+the declared constraints do not exclude, vulnerable-dependency and
+vulnerable-dependency-not-bundled, it runs the update the finding names, one
+per package manager over all its packages, and then audits again; only the
+second report is printed. A vulnerable-dependency-pinned stays, since only a
+wider constraint in package.json or composer.json lets its fix in.
+build/reports/deps-audit-fix.txt lists what the updates aimed at, one package
+per line: manager, package, locked version, fixed version. The updates run as
+make npm and make composer run them, composer with PHP=min; an update that
+fails stops the run. FIX=1 does not go together with NO_ADVISORIES=1. The
+deps-updater workflow of ernolf/ncmake-workflows runs it every day on the
+stable* branches and opens a pull request with the result.
+  make deps-audit FIX=1                 update what a fix is allowed for
 
 It needs the network for the advisories, the released versions and the
 licences the lock file does not record. With
@@ -1758,7 +1803,7 @@ help::
 	@echo "  $(ct)profile$(c0)              What the app costs the requests of a server, against the server without it and its previous release"
 	@echo "    $(cd)optional $(cv)NC=all$(cd), $(cv)PREVIOUS=<tarball|URL>|none$(cd), see $(cv)make help-profile$(c0)"
 	@echo "  $(ct)deps-audit$(c0)           Whether a dependency that ships has a published vulnerability or a licence the app cannot ship"
-	@echo "    $(cd)optional $(cv)ARGS=\"--details\"$(cd), $(cv)NO_ADVISORIES=1$(cd), see $(cv)make help-deps-audit$(c0)"
+	@echo "    $(cd)optional $(cv)ARGS=\"--details\"$(cd), $(cv)NO_ADVISORIES=1$(cd), $(cv)FIX=1$(cd), see $(cv)make help-deps-audit$(c0)"
 	@echo "  $(ct)php-audit$(c0)            What the PHP source has, and whether the server can load and run it as the manual describes"
 	@echo "    $(cd)optional $(cv)ARGS=\"--details\"$(cd), see $(cv)make help-php-audit$(c0)"
 	@echo "  $(ct)secrets-audit$(c0)        Whether a key or a token is in what ships, or in the history"
