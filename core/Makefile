@@ -1266,11 +1266,14 @@ version: check-app
 # what an earlier run wrote, and what was written or edited by hand, is kept word
 # for word. A CHANGELOG.md with uncommitted changes means the previous run is not
 # committed yet: the run stops instead of adding the same commits twice. A commit
-# that a tag already holds is never listed (--unreleased), and --use-branch-tags
-# keeps the tags of other release lines out. The rest of the file - header,
-# preamble and older sections - is never touched. Refuses to duplicate an existing
-# version section; reports when there is nothing to document. An app-provided
-# cliff.toml overrides the built-in configuration.
+# that a tag already holds is never listed: the range starts at the newest version
+# tag reachable from HEAD when that tag is newer than the last change to
+# CHANGELOG.md. git-cliff runs without --unreleased, which would replace the range
+# by everything since the newest tag. --use-branch-tags keeps the tags of other
+# release lines out. The rest of the file - header, preamble and older sections -
+# is never touched. Refuses to duplicate an existing version section; reports when
+# there is nothing to document. An app-provided cliff.toml overrides the built-in
+# configuration.
 changelog: check-app
 	@$(if $(BODY),test -r "$(BODY)" || { echo "BODY=$(BODY) is not a readable file" >&2; exit 1; };) \
 	ver="$(version)"; amend="$(AMEND)"; commit="$(COMMIT)"; pr="$(PR)"; \
@@ -1294,8 +1297,10 @@ changelog: check-app
 	last=$$(git log -1 --format=%H -- CHANGELOG.md 2>/dev/null); \
 	if [ "$$mode" = release ]; then tagopt="--tag v$$ver"; else tagopt=""; fi; \
 	if [ -n "$$last" ]; then since="the last change to CHANGELOG.md ($$(git rev-parse --short $$last))"; else since="the first commit"; fi; \
+	from="$$last"; \
+	if [ -n "$$latest" ] && { [ -z "$$last" ] || git merge-base --is-ancestor "$$last" "v$$latest"; }; then from="v$$latest"; since="v$$latest"; fi; \
 	echo "==> Generating '## [$$what]' from the untagged commits since $$since ($(RUNTIME))..."; \
-	$(node_run) "git config --global --add safe.directory /app 2>/dev/null; npx --yes git-cliff@2 --config $$cfg --unreleased --use-branch-tags $$tagopt --strip all $${last:+$$last..HEAD}" > "$(cache_dir)/changelog_new.md" \
+	$(node_run) "git config --global --add safe.directory /app 2>/dev/null; npx --yes git-cliff@2 --config $$cfg --use-branch-tags $$tagopt --strip all $${from:+$$from..HEAD}" > "$(cache_dir)/changelog_new.md" \
 		|| { echo "git-cliff failed" >&2; [ "$$commit" = 1 ] && flow_branch_abort "$$branch"; exit 1; }; \
 	pre=""; link=""; \
 	if [ "$$mode" = release ]; then \
