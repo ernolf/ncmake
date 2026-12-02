@@ -39,7 +39,7 @@ Follow these before proposing any command. They are the mistakes that cost the m
 3. **Do not add build configuration.** No wrapper scripts, no extra make targets, no CI build steps that duplicate `make build`. A genuine deviation belongs in `ncmake.mk` (plain make syntax, one variable per line).
 4. **Never edit the version by hand** in `info.xml`, `composer.json` or `package.json`. `make version` does the bump, the validation and the lockfile sync.
 5. **Never write a CHANGELOG section by hand.** `make changelog` generates it from the conventional commits. A translated `CHANGELOG.<code>.md` is the exception: nothing generates it.
-6. **Maintainer targets change the world.** `version`, `changelog`, `tag`, `stable-branch`, `csr`, `register`, `sign`, `release`, `publish`, `delete-release`, `integrity-enable`, `integrity-sign`, `dist-signed`, `l10n-init`, `secrets-ignore`, `dev-init`, `deps-audit FIX=1` and every `COMMIT=1` / `PR=1` / `AMEND=1` variant write commits, tags, branches, pull requests, App Store entries or signatures. Run them only when the user explicitly asks for that step, one step at a time. Read-only targets (`build`, `dist`, `psalm`, `reuse` (without `FIX=1`), `composer`, `npm`, `integrity-check`, `bundle-report`, `build-audit`, `consistency-audit`, `build-verify`, `changelog-lint`, `php-compat`, `install-test`, `runtime-audit`, `profile`, `deps-audit` (without `FIX=1`), `php-audit`, `secrets-audit`, `l10n-check`, `l10n-lint` (without `FIX=1`), `lint` and every `lint-*` target, `list-releases`, `list-releases-full`, `ratings`, `workflows-list`, `help`) are free to run.
+6. **Maintainer targets change the world.** `version`, `changelog`, `tag`, `stable-branch`, `csr`, `register`, `sign`, `release`, `publish`, `delete-release`, `integrity-enable`, `integrity-sign`, `dist-signed`, `l10n-init`, `secrets-ignore`, `dev-init`, `deps-audit FIX=1` and every `COMMIT=1` / `PR=1` / `AMEND=1` variant write commits, tags, branches, pull requests, App Store entries or signatures. Run them only when the user explicitly asks for that step, one step at a time. Read-only targets (`build`, `dist`, `psalm`, `cs` (without `FIX=1`), `reuse` (without `FIX=1`), `composer`, `npm`, `integrity-check`, `bundle-report`, `build-audit`, `consistency-audit`, `build-verify`, `changelog-lint`, `php-compat`, `install-test`, `runtime-audit`, `profile`, `deps-audit` (without `FIX=1`), `php-audit`, `secrets-audit`, `l10n-check`, `l10n-lint` (without `FIX=1`), `lint` and every `lint-*` target, `list-releases`, `list-releases-full`, `ratings`, `workflows-list`, `help`) are free to run.
 7. **`build/` is generated.** Never edit, never commit, never reference a file in it as source. `make clean` removes it.
 8. **The host needs no toolchain.** Do not tell anyone to install composer, PHP or Node. podman (preferred) or docker is enough. `RUNTIME=bare` exists for hosts that deliberately run the tools directly.
 9. **The checkout directory name is not the app id.** The id comes from `appinfo/info.xml` and the two often differ.
@@ -89,7 +89,7 @@ Follow these before proposing any command. They are the mistakes that cost the m
 | Every lint the lint workflows run | `make lint` |
 | Install the PHP dev tools (psalm, cs) | `make composer ARGS=install` |
 | Static analysis | `make psalm` (or `make psalm ARGS="--show-info=true"`) |
-| Coding style | `make composer ARGS="cs:check"`, `make composer ARGS="cs:fix"` |
+| Coding style | `make cs` (on the PHP floor), `make cs FIX=1` to fix |
 | Runtime dependencies only | `make composer ARGS="install --no-dev"` |
 | Refresh `composer.lock` | `make composer ARGS=update` |
 | Resolve against the PHP support floor | add `PHP=min` to the composer call |
@@ -198,7 +198,7 @@ This skill is a copy that does not refresh itself. `make skill-install` fetches 
 | `no container runtime found` | install podman (`apt-get install podman`), or use `RUNTIME=bare` with composer and npm on the `PATH` |
 | `check-app` fails | the command is not running in an app root, or `appinfo/info.xml` is missing or has no valid `<id>` |
 | `check-build` fails | the git-ignored build outputs are absent; run `make build` |
-| `make psalm` reports a missing `vendor/bin/psalm` | the dev tools are not installed; run `make composer ARGS=install` |
+| `make psalm` or `make cs` reports a missing `vendor/bin/psalm` or `vendor/bin/php-cs-fixer` | the dev tools are not installed; run `make composer ARGS=install` |
 | Usage message from `composer` or `npm` | `ARGS` was empty; it is mandatory |
 | `dev-init` or `workflows-list` hits a rate limit | anonymous API budget exhausted; export `GITHUB_TOKEN` or `GH_TOKEN` |
 | `make version` refuses | not on `main` or a `stable*` branch, the tag exists, or the entered version is outside the range the branch owns, which it prints before the prompt: on `main` not above every tag, on a `stable*` branch not above its newest tag or not below the next tag of a newer line, or in a major.minor that a tag of another branch has; "not in this checkout: git pull first" means origin has a newer tag of the same branch |
