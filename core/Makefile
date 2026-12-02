@@ -743,7 +743,10 @@ export cliff_config
 # and a group without entries gets no heading. --mode unreleased adds the new
 # entries to '## [Unreleased]' (created at the top when missing); --mode release
 # moves what is under it, together with the new entries, into '## [<version>]'
-# directly below it and leaves the heading. Existing lines are kept word for word,
+# directly below it and leaves the heading. When '## [<version>]' exists already,
+# its version is not tagged yet: the same goes into its groups, its heading takes
+# the date of the run, and a line 'No notable changes since <pre-release>.' goes
+# once something joins it. Other existing lines are kept word for word,
 # so hand-written entries survive and move with the rest. Exit 2 means nothing was
 # written, because there was nothing new to write. --entries receives the new
 # entries, which become the bullets of the commit.
@@ -759,6 +762,7 @@ SECTION = re.compile(r'^## ')
 UNRELEASED = re.compile(r'^## \[Unreleased\]', re.IGNORECASE)
 GROUP = re.compile(r'^### +(.*?) *$$')
 LINK_REF = re.compile(r'^\[[^\]]+\]: ')
+NO_CHANGES = re.compile(r'^No notable changes since \S+\.$$')
 
 
 def strip_blank(lines):
@@ -840,13 +844,30 @@ def main():
         out = head + render('## [Unreleased]', intro, merge(groups, new), refs) + tail
     else:
         moved = merge(groups, new)
-        if not intro and not any(moved.values()):
-            if not a.since:
+        heading = '## [%s] - %s' % (a.version, datetime.date.today().isoformat())
+        link = ['[%s]: %s' % (a.version, a.link)] if a.link else []
+        own = next((i for i, line in enumerate(tail) if line.startswith('## [%s]' % a.version)), None)
+        if own is not None:
+            if not intro and not any(moved.values()):
                 return 2
-            intro = ['No notable changes since %s.' % a.since]
-        section = render('## [%s] - %s' % (a.version, datetime.date.today().isoformat()), intro, moved,
-                         ['[%s]: %s' % (a.version, a.link)] if a.link else [])
-        out = head + render('## [Unreleased]', [], {}, refs) + section + tail
+            end = next((i for i in range(own + 1, len(tail)) if SECTION.match(tail[i])), len(tail))
+            own_intro, own_groups, own_refs = parse(tail[own + 1:end])
+            # The line a release without changes got is no longer true once
+            # something joins it.
+            own_intro = strip_blank([line for line in own_intro if not NO_CHANGES.match(line)])
+            if own_intro and intro:
+                own_intro += ['']
+            if not any(r.startswith('[%s]:' % a.version) for r in own_refs):
+                own_refs += link
+            section = render(heading, own_intro + intro, merge(own_groups, moved), own_refs)
+            out = head + render('## [Unreleased]', [], {}, refs) + tail[:own] + section + tail[end:]
+        else:
+            if not intro and not any(moved.values()):
+                if not a.since:
+                    return 2
+                intro = ['No notable changes since %s.' % a.since]
+            section = render(heading, intro, moved, link)
+            out = head + render('## [Unreleased]', [], {}, refs) + section + tail
 
     with open(a.changelog, 'w', encoding='utf-8') as f:
         f.write('\n'.join(out))
@@ -1271,9 +1292,12 @@ version: check-app
 # CHANGELOG.md. git-cliff runs without --unreleased, which would replace the range
 # by everything since the newest tag. --use-branch-tags keeps the tags of other
 # release lines out. The rest of the file - header, preamble and older sections -
-# is never touched. Refuses to duplicate an existing version section; reports when
-# there is nothing to document. An app-provided cliff.toml overrides the built-in
-# configuration.
+# is never touched. A '## [X.Y.Z]' section that exists while vX.Y.Z is not tagged
+# takes the new entries and what is under '## [Unreleased]' into its groups and the
+# date of the run, so a fix merged between make version and make tag reaches the
+# release it ships in; once the tag exists, the run writes under '## [Unreleased]'.
+# Reports when there is nothing to document. An app-provided cliff.toml overrides
+# the built-in configuration.
 changelog: check-app
 	@$(if $(BODY),test -r "$(BODY)" || { echo "BODY=$(BODY) is not a readable file" >&2; exit 1; };) \
 	ver="$(version)"; amend="$(AMEND)"; commit="$(COMMIT)"; pr="$(PR)"; \
@@ -1283,8 +1307,10 @@ changelog: check-app
 	git diff --quiet HEAD -- CHANGELOG.md 2>/dev/null || { echo "ERROR: CHANGELOG.md has uncommitted changes - the previous run is not committed yet. Commit or amend it, or discard it (git checkout -- CHANGELOG.md), then rerun." >&2; exit 1; }; \
 	latest=$$($(git_tags) --list 'v*' --merged HEAD --sort=-v:refname | head -1 | sed 's/^v//'); \
 	if [ "$(UNRELEASED)" = 1 ] || [ "$$ver" = "$$latest" ]; then mode=unreleased; what=Unreleased; else mode=release; what="$$ver"; fi; \
+	update=""; \
 	if [ "$$mode" = release ] && grep -q "^## \[$$ver\]" CHANGELOG.md; then \
-		echo "CHANGELOG.md already has a '## [$$ver]' section - nothing to do."; exit 0; \
+		if [ -n "$$($(git_tags) --list "v$$ver")" ]; then echo "CHANGELOG.md already has a '## [$$ver]' section and v$$ver is tagged - nothing to do."; exit 0; fi; \
+		update=1; \
 	fi; \
 	if [ "$$amend" = 1 ] && [ -n "$$(git branch -r --contains HEAD 2>/dev/null)" ]; then \
 		echo "AMEND=1: $$(git log -1 --format='%h %s') is already pushed - amending it would need a force push. Use COMMIT=1, or commit it yourself." >&2; exit 1; \
@@ -1313,6 +1339,8 @@ changelog: check-app
 		[ "$$commit" = 1 ] && flow_branch_abort "$$branch"; \
 		if [ "$$mode" = unreleased ]; then \
 			echo "No undocumented user-visible changes since the last change to CHANGELOG.md (only skipped commit types)."; \
+		elif [ -n "$$update" ]; then \
+			echo "Nothing under '## [Unreleased]' and no undocumented user-visible changes since the last change to CHANGELOG.md (only skipped commit types) - '## [$$ver]' stays as it is."; \
 		else \
 			echo "Nothing under '## [Unreleased]' and no undocumented user-visible changes since the last tag (only skipped commit types)."; \
 			echo "Add a hand-written '## [$$ver]' section if this release still warrants an entry (e.g. translation updates)."; \
@@ -1321,7 +1349,8 @@ changelog: check-app
 	fi; \
 	[ "$$rc" = 0 ] || { echo "Writing CHANGELOG.md failed" >&2; [ "$$commit" = 1 ] && flow_branch_abort "$$branch"; exit 1; }; \
 	if [ "$$mode" = release ]; then \
-		echo "==> Inserted '## [$$ver]', with what was under '## [Unreleased]', and its link reference into CHANGELOG.md."; \
+		if [ -n "$$update" ]; then echo "==> Added the new entries, with what was under '## [Unreleased]', to '## [$$ver]' in CHANGELOG.md and dated it today."; \
+		else echo "==> Inserted '## [$$ver]', with what was under '## [Unreleased]', and its link reference into CHANGELOG.md."; fi; \
 		title="build(release): update changelog for $$ver"; \
 	else \
 		if [ -s "$(cache_dir)/changelog_entries" ]; then echo "==> Added the new entries to '## [Unreleased]' in CHANGELOG.md."; \
@@ -3019,9 +3048,15 @@ describe. After make version, on the release branch, everything under
 section with its link reference, and "## [Unreleased]" keeps its heading. A
 pre-release gets a section of its own, and the release after it lists what came
 since that pre-release ("No notable changes since X.Y.Z-rc.N." when nothing
-came). Groups follow Keep a Changelog (Added, Changed, Deprecated, Removed,
-Fixed, Security); a group without entries gets no heading. A CHANGELOG.md with
-uncommitted changes stops the run: commit the previous one first.
+came). While "## [X.Y.Z]" exists and vX.Y.Z is not tagged yet, for a fix merged
+between make version and make tag, the new entries and what is under
+"## [Unreleased]" go into the groups of that section, and its heading takes the
+date of the run; COMMIT=1 or PR=1 on main commits that as
+"build(release): update changelog for X.Y.Z". Once vX.Y.Z is tagged, the run
+writes under "## [Unreleased]" again. Groups follow Keep a Changelog (Added,
+Changed, Deprecated, Removed, Fixed, Security); a group without entries gets no
+heading. A CHANGELOG.md with uncommitted changes stops the run: commit the
+previous one first.
 
 Without flags it prints the exact commit command: git commit --amend --no-edit
 while the commit it belongs to is unpushed (after make version the bump commit,
