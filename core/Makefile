@@ -749,7 +749,8 @@ export cliff_config
 # once something joins it. Other existing lines are kept word for word,
 # so hand-written entries survive and move with the rest. Exit 2 means nothing was
 # written, because there was nothing new to write. --entries receives the new
-# entries, which become the bullets of the commit.
+# entries, which become the bullets of the commit. --eol is the line ending of the
+# whole file it writes, whatever endings it read.
 define changelog_tool
 import argparse
 import datetime
@@ -819,6 +820,7 @@ def main():
     p.add_argument('--version', default='')
     p.add_argument('--link', default='')
     p.add_argument('--since', default='', help='the pre-release this release follows, if any')
+    p.add_argument('--eol', choices=('lf', 'crlf'), default='lf')
     a = p.parse_args()
 
     with open(a.new, 'r', encoding='utf-8') as f:
@@ -869,7 +871,7 @@ def main():
             section = render(heading, intro, moved, link)
             out = head + render('## [Unreleased]', [], {}, refs) + section + tail
 
-    with open(a.changelog, 'w', encoding='utf-8') as f:
+    with open(a.changelog, 'w', encoding='utf-8', newline='\r\n' if a.eol == 'crlf' else '\n') as f:
         f.write('\n'.join(out))
     with open(a.entries, 'w', encoding='utf-8') as f:
         f.write(''.join(e + '\n' for entries in new.values() for e in entries if e.startswith('- ')))
@@ -928,7 +930,9 @@ BODY   ?=
 # origin, so a stale or in-flight branch fails fast with instructions instead of
 # only surfacing as a rejected push after the work is already committed.
 # _start sets $base (the branch it starts from) and $branch: on stableX.Y the
-# line is appended, so it never collides with an in-flight branch for main.
+# line is appended, so it never collides with an in-flight branch for main. On any
+# other branch it refuses, followed by the hint a target passes as its second
+# argument.
 # The blank line above the rule in the pull request body is load bearing: '---'
 # right after a line of text makes that line a heading instead of drawing a rule.
 define branch_flow
@@ -954,6 +958,7 @@ flow_branch_start() {
         main) branch="$$1" ;;
         stable*) branch="$$1-$$base" ;;
         *) echo "COMMIT=1/PR=1 must run on 'main' or a 'stable*' branch (you are on '$$base')." >&2
+           [ -z "$$2" ] || echo "$$2" >&2
            return 1 ;;
     esac
     if git rev-parse --verify --quiet "refs/heads/$$branch" >/dev/null; then
@@ -1020,6 +1025,56 @@ flow_branch_finish() {
 }
 endef
 export branch_flow
+
+# == Line endings ==
+
+# EOL=lf|crlf: the line ending a target writes a text file with when .gitattributes
+# gives the file none.
+EOL ?=
+
+# Line ending of a text file a target rewrites, as a shell function library the
+# targets source (eval), so every writer decides it the same way. file_eol <file>
+# <EOL> sets $eol to lf or crlf. The eol attribute git gives the file comes first,
+# so the file is written the way git checks it out; then EOL=; then LF, unless a
+# line of the file ends in CRLF: a line ending is never guessed, so a CRLF without
+# either stops the run, as do an EOL= that contradicts the attribute and any other
+# value. $eol_change describes the lines that change ending, for the target to
+# print once it has written the file; empty when none does. The helper variables
+# carry the eol_ prefix, because the function shares the shell of the recipe.
+define eol_lib
+file_eol() {
+    eol_file="$$1"; eol_want="$$2"; eol=""; eol_change=""
+    case "$$eol_want" in
+        ''|lf|crlf) ;;
+        *) echo "EOL=$$eol_want: use EOL=lf or EOL=crlf." >&2; return 1 ;;
+    esac
+    eol_attr=$$(git check-attr eol -- "$$eol_file" 2>/dev/null | sed -n 's/^.*: eol: //p')
+    eol_crlf=$$(( $$(tr -cd '\r' < "$$eol_file" 2>/dev/null | wc -c) ))
+    case "$$eol_attr" in
+        lf|crlf)
+            if [ -n "$$eol_want" ] && [ "$$eol_want" != "$$eol_attr" ]; then
+                echo "EOL=$$eol_want contradicts .gitattributes, which gives $$eol_file eol=$$eol_attr - drop EOL= or change .gitattributes." >&2
+                return 1
+            fi
+            eol="$$eol_attr"; eol_by="eol=$$eol_attr in .gitattributes" ;;
+        *)
+            if [ -n "$$eol_want" ]; then
+                eol="$$eol_want"; eol_by="EOL=$$eol_want"
+            elif [ "$$eol_crlf" -gt 0 ]; then
+                echo "$$eol_file has $$eol_crlf line(s) ending in CRLF (Windows), and .gitattributes gives it no eol." >&2
+                echo "Rerun with EOL=lf or EOL=crlf, which writes the whole file with that ending. To settle it" >&2
+                echo "for good, give it one in .gitattributes, for example '* text=auto eol=lf'." >&2
+                return 1
+            else
+                eol=lf; return 0
+            fi ;;
+    esac
+    if [ "$$eol" = lf ]; then eol_n=$$eol_crlf; else eol_n=$$(( $$(wc -l < "$$eol_file" 2>/dev/null || echo 0) - eol_crlf )); fi
+    [ "$$eol_n" -gt 0 ] || return 0
+    if [ "$$eol" = lf ]; then eol_change="$$eol_n line(s) from CRLF to LF, by $$eol_by"; else eol_change="$$eol_n line(s) from LF to CRLF, by $$eol_by"; fi
+}
+endef
+export eol_lib
 
 # == Release versioning (maintainer only) ==
 
@@ -1272,7 +1327,9 @@ version: check-app
 	echo "    the exact commit command (folded into this bump commit while it is unpushed)."; \
 	echo "    Then:"; \
 	echo "      git push -u origin $$branch"; \
-	echo "    Open a PR against $$cur and merge it; afterwards on $$cur: git pull && make tag"
+	echo "    Open a PR against $$cur and merge it; afterwards on $$cur: git pull && make tag"; \
+	echo "    In one go: 'make changelog AMEND=1' folds the section into the bump commit, and"; \
+	echo "    'make changelog AMEND=1 PR=1' also pushes the branch and opens the PR against $$cur."
 
 # Fill CHANGELOG.md from the conventional commits (git-cliff via npx, in the node
 # container). Without a pending bump - the info.xml version is the newest tag
@@ -1297,7 +1354,10 @@ version: check-app
 # date of the run, so a fix merged between make version and make tag reaches the
 # release it ships in; once the tag exists, the run writes under '## [Unreleased]'.
 # Reports when there is nothing to document. An app-provided cliff.toml overrides
-# the built-in configuration.
+# the built-in configuration. file_eol picks the one line ending the whole file is
+# written with; it runs first, so a CRLF file without an answer stops the run
+# before a branch is opened. COMMIT=1/PR=1 off main and stable*
+# names the AMEND=1 way, which is the one that works on such a branch.
 changelog: check-app
 	@$(if $(BODY),test -r "$(BODY)" || { echo "BODY=$(BODY) is not a readable file" >&2; exit 1; };) \
 	ver="$(version)"; amend="$(AMEND)"; commit="$(COMMIT)"; pr="$(PR)"; \
@@ -1305,6 +1365,7 @@ changelog: check-app
 	if [ "$$pr" = 1 ] && [ "$$amend" != 1 ]; then commit=1; fi; \
 	test -f CHANGELOG.md || { echo "ERROR: no CHANGELOG.md - create it once (Keep a Changelog header), then rerun." >&2; exit 1; }; \
 	git diff --quiet HEAD -- CHANGELOG.md 2>/dev/null || { echo "ERROR: CHANGELOG.md has uncommitted changes - the previous run is not committed yet. Commit or amend it, or discard it (git checkout -- CHANGELOG.md), then rerun." >&2; exit 1; }; \
+	eval "$$eol_lib"; file_eol CHANGELOG.md "$(EOL)" || exit 1; \
 	latest=$$($(git_tags) --list 'v*' --merged HEAD --sort=-v:refname | head -1 | sed 's/^v//'); \
 	if [ "$(UNRELEASED)" = 1 ] || [ "$$ver" = "$$latest" ]; then mode=unreleased; what=Unreleased; else mode=release; what="$$ver"; fi; \
 	update=""; \
@@ -1312,13 +1373,18 @@ changelog: check-app
 		if [ -n "$$($(git_tags) --list "v$$ver")" ]; then echo "CHANGELOG.md already has a '## [$$ver]' section and v$$ver is tagged - nothing to do."; exit 0; fi; \
 		update=1; \
 	fi; \
-	if [ "$$amend" = 1 ] && [ -n "$$(git branch -r --contains HEAD 2>/dev/null)" ]; then \
+	pushed=$$(git branch -r --contains HEAD 2>/dev/null); \
+	if [ "$$amend" = 1 ] && [ -n "$$pushed" ]; then \
 		echo "AMEND=1: $$(git log -1 --format='%h %s') is already pushed - amending it would need a force push. Use COMMIT=1, or commit it yourself." >&2; exit 1; \
 	fi; \
 	mkdir -p "$(cache_dir)"; \
 	eval "$$branch_flow"; \
 	base=$$(git config "branch.$$(git rev-parse --abbrev-ref HEAD).ncmake-base" 2>/dev/null || echo main); \
-	if [ "$$commit" = 1 ]; then flow_branch_start ncmake/docs/changelog || exit 1; fi; \
+	if [ "$$commit" = 1 ]; then \
+		if [ -n "$$pushed" ]; then hint="Here, run it without COMMIT=1/PR=1: it writes the entries and prints the commit command."; \
+		else hint="Here, 'make changelog AMEND=1' folds the changelog into the unpushed $$(git log -1 --format='%h %s'), and 'make changelog AMEND=1 PR=1' also pushes the branch and opens its pull request."; fi; \
+		flow_branch_start ncmake/docs/changelog "$$hint" || exit 1; \
+	fi; \
 	if [ -f cliff.toml ]; then cfg="cliff.toml"; else cfg="build/cache/cliff.toml"; printf '%s\n' "$$cliff_config" > "$$cfg"; fi; \
 	last=$$(git log -1 --format=%H -- CHANGELOG.md 2>/dev/null); \
 	if [ "$$mode" = release ]; then tagopt="--tag v$$ver"; else tagopt=""; fi; \
@@ -1334,7 +1400,7 @@ changelog: check-app
 		[ -n "$(gh_slug)" ] && link="https://github.com/$(gh_slug)/releases/tag/v$$ver"; \
 	fi; \
 	$(changelog_run) --mode "$$mode" --changelog CHANGELOG.md --new "$(cache_dir)/changelog_new.md" --entries "$(cache_dir)/changelog_entries" \
-		--version "$$ver" --link "$$link" --since "$$pre"; rc=$$?; \
+		--version "$$ver" --link "$$link" --since "$$pre" --eol "$$eol"; rc=$$?; \
 	if [ "$$rc" = 2 ]; then \
 		[ "$$commit" = 1 ] && flow_branch_abort "$$branch"; \
 		if [ "$$mode" = unreleased ]; then \
@@ -1357,6 +1423,7 @@ changelog: check-app
 		else echo "==> Added the '## [Unreleased]' heading to CHANGELOG.md, which had none."; fi; \
 		title="docs(changelog): update the unreleased section"; \
 	fi; \
+	[ -z "$$eol_change" ] || echo "==> Line endings: $$eol_change."; \
 	bullets=$$(cat "$(cache_dir)/changelog_entries"); \
 	if [ "$$commit" = 1 ]; then \
 		git add CHANGELOG.md; \
@@ -3033,7 +3100,7 @@ stays.
 endef
 
 define help_changelog
-make changelog [UNRELEASED=1] [AMEND=1|COMMIT=1] [PR=1 [BODY=<path>]]
+make changelog [UNRELEASED=1] [AMEND=1|COMMIT=1] [PR=1 [BODY=<path>]] [EOL=lf|crlf]
 
 Fills CHANGELOG.md from the conventional commits since the last commit that
 changed it (feat to Added, fix to Fixed, perf to Changed;
@@ -3060,20 +3127,34 @@ previous one first.
 
 Without flags it prints the exact commit command: git commit --amend --no-edit
 while the commit it belongs to is unpushed (after make version the bump commit,
-so a release stays one commit). AMEND=1 runs that amend itself, and refuses on a
-pushed commit; with PR=1 it also pushes the branch and opens the pull request
-against the branch it started from. COMMIT=1 runs from main or a stable* branch:
-it opens ncmake/docs/changelog (on stableX.Y: ncmake/docs/changelog-stableX.Y),
-commits with one bullet per new entry and prints the push command; PR=1 implies
-it, pushes and opens the pull request. BODY=<path> replaces the text below the
-bullets of the pull request. An app-provided cliff.toml overrides the built-in
-config.
+so a release stays one commit). Which flag commits for you depends on where you
+are:
+
+  On the release branch after make version, or on a branch of your own with an
+  unpushed commit: AMEND=1 runs that amend itself, and refuses on a pushed
+  commit; with PR=1 it also pushes the branch and opens the pull request against
+  the branch it started from.
+
+  On main or a stable* branch, between releases: COMMIT=1 opens
+  ncmake/docs/changelog (on stableX.Y: ncmake/docs/changelog-stableX.Y), commits
+  with one bullet per new entry and prints the push command; PR=1 implies it,
+  pushes and opens the pull request. On any other branch COMMIT=1 and PR=1
+  refuse and name the AMEND=1 way. BODY=<path> replaces the text below the
+  bullets of the pull request.
+
+The whole file is written with one line ending: the eol .gitattributes gives
+CHANGELOG.md (for example "* text=auto eol=lf"), else EOL=lf or EOL=crlf, else
+LF. A file with even one CRLF line and no eol in .gitattributes stops the run
+until EOL= names the ending; an EOL= that contradicts .gitattributes stops it
+too. The run reports the lines whose ending it changed. An app-provided
+cliff.toml overrides the built-in config.
 
 Examples:
   make changelog
   make changelog AMEND=1
   make changelog AMEND=1 PR=1
   make changelog PR=1
+  make changelog EOL=lf
 endef
 
 define help_tag
