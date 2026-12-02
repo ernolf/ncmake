@@ -145,7 +145,7 @@ Only paths that actually exist are staged. `js/node_modules/` never ships. `.nex
 
 ## Release lifecycle
 
-Between releases, `make changelog` without a pending bump writes the new entries under `## [Unreleased]`, which is what the App Store shows for a nightly. Run it after a change and fold the result into that commit (`AMEND=1`, or the printed `git commit --amend --no-edit`), or let `COMMIT=1` / `PR=1` put it on `ncmake/docs/changelog`. What is already in `CHANGELOG.md`, generated or written by hand, is kept word for word; a `CHANGELOG.md` with uncommitted changes stops the run.
+Between releases, `make changelog` without a pending bump writes the new entries under `## [Unreleased]`, which is what the App Store shows for a nightly. Run it after a change and fold the result into that commit (`AMEND=1`, or the printed `git commit --amend --no-edit`; `AMEND=1 PR=1` also pushes the branch and opens its pull request), or, on `main` or `stable*`, let `COMMIT=1` / `PR=1` put it on `ncmake/docs/changelog`; on any other branch those two refuse and name the `AMEND=1` way. What is already in `CHANGELOG.md`, generated or written by hand, is kept word for word; a `CHANGELOG.md` with uncommitted changes stops the run. The whole file is written with one line ending: the `eol` that `.gitattributes` gives `CHANGELOG.md`, else `EOL=lf` or `EOL=crlf`, else LF. A file with a CRLF line and neither stops the run, and so does an `EOL=` that contradicts `.gitattributes`; never pick `EOL=` for the user, ask which ending the file should have.
 
 Exactly this order, one step per command, each on the branch it names:
 

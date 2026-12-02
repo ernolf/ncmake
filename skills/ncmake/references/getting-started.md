@@ -110,6 +110,7 @@ A subject that is no conventional commit is left out. A breaking change (`feat!:
 | `COMMIT=1` | a writing target puts its change on a branch of its own and commits it, without pushing |
 | `PR=1` | as `COMMIT=1`, then pushes and opens the pull request through `gh` |
 | `AMEND=1` | `make changelog` folds the entries into the current, unpushed commit |
+| `EOL=lf\|crlf` | the line ending `make changelog` writes `CHANGELOG.md` with when `.gitattributes` gives it none |
 | `BODY=<path>` | with `PR=1`, the text below the bullet list of the pull request, read from a file |
 | `RUNTIME=podman\|docker\|docker-rootless\|bare` | the container runtime, auto-detected with podman preferred |
 | `PHP=min\|max` | the PHP side of `make composer` (see `references/containers.md`) |
