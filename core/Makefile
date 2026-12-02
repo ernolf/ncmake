@@ -253,6 +253,8 @@ no_runtime   = sh -c 'echo >&2; echo "ERROR: no container runtime found (podman/
 #                    minor a server runs on. Everything interactive (composer, psalm) runs
 #                    here, where a current runtime matters - psalm needs a recent patch -
 #                    while the analysed PHP level stays pinned through psalm.xml. The
+#                    coding style is the exception: 'make cs' runs on php_image, as PHP CS
+#                    Fixer refuses a PHP minor newer than the syntax it knows. The
 #                    official composer image is no such runtime: it moves to a PHP before
 #                    Nextcloud supports it, and its PHP 8.6 came without mbstring.
 #   composer_image - the official composer image, only the source of the Composer binary
@@ -691,7 +693,7 @@ ifeq ($(filter $(RUNTIME),bare none),)
   reuse_run = $(call container_run,$(reuse_image))
 endif
 
-.PHONY: all version changelog tag stable-branch build check-app check-build stage dist integrity-check rsync cp composer npm reuse psalm \
+.PHONY: all version changelog tag stable-branch build check-app check-build stage dist integrity-check rsync cp composer npm reuse psalm cs \
         clean dist-clean image-clean cache-clean image-setup php-containerfile self-update skill-install dev-init dev-clean help
 
 # == Changelog configuration (git-cliff) ==
@@ -2102,7 +2104,7 @@ build: check-app
 # command inside the same containers 'make build' uses, so the host needs no
 # toolchain even for the dev setup, e.g.:
 #   make composer ARGS=install         install dependencies INCLUDING dev tools
-#   make composer ARGS="cs:check"      run a composer script
+#   make composer ARGS="test:unit"     run a composer script
 #   make npm ARGS="run test"           run the frontend tests
 composer: check-app
 	@test -n "$(ARGS)" || { echo >&2; echo "Usage: make composer ARGS=\"<composer arguments>\"" >&2; echo >&2; exit 1; }
@@ -2121,6 +2123,18 @@ psalm: check-app
 	@test -e vendor/bin/psalm || { echo >&2; echo "ERROR: dev tools not installed - run 'make composer ARGS=install' first." >&2; echo >&2; exit 1; }
 	@echo "==> psalm ($(active_php_image), RUNTIME=$(RUNTIME))"
 	@$(php_run) 'composer psalm $(if $(strip $(ARGS)),-- $(ARGS))'
+
+# Coding style. Runs 'composer cs:check', with FIX=1 'composer cs:fix', on php_image (the
+# PHP floor), not on analysis_image: PHP CS Fixer refuses a PHP minor newer than the
+# syntax it knows, and the ceiling of Nextcloud master can be one. The floor is also
+# where the lint-php-cs workflow of Nextcloud runs it. ARGS is forwarded past
+# composer's own options, as for psalm. The dev tools come from make composer
+# ARGS=install; the recipe aborts with that hint when php-cs-fixer is not present.
+cs: PHP := min
+cs: check-app
+	@test -e vendor/bin/php-cs-fixer || { echo >&2; echo "ERROR: dev tools not installed - run 'make composer ARGS=install' first." >&2; echo >&2; exit 1; }
+	@echo "==> composer $(if $(FIX),cs:fix,cs:check) ($(active_php_image), RUNTIME=$(RUNTIME))"
+	@$(php_run) 'composer $(if $(FIX),cs:fix,cs:check) $(if $(strip $(ARGS)),-- $(ARGS))'
 
 npm: check-app
 	@test -n "$(ARGS)" || { echo >&2; echo "Usage: make npm ARGS=\"<npm arguments>\"" >&2; echo >&2; exit 1; }
@@ -2913,7 +2927,7 @@ to resolve dependencies against the support floor.
 Examples:
   make composer ARGS=install               all deps including dev tools
   make composer ARGS="install --no-dev"    runtime deps only
-  make composer ARGS="cs:check"            run a composer script
+  make composer ARGS="test:unit"           run a composer script
   make composer ARGS="require --dev vimeo/psalm"
   make composer ARGS=update                refresh composer.lock
   make composer ARGS="install --no-dev" PHP=min   resolve against the floor
@@ -2935,6 +2949,25 @@ so flags like --show-info=true reach psalm instead of being eaten by composer.
   make psalm                             analyse
   make psalm ARGS="--show-info=true"     also list info-level findings
   make psalm ARGS=--stats                print analysis statistics
+endef
+
+define help_cs
+make cs [FIX=1] [ARGS="<php-cs-fixer arguments>"]
+
+Checks the coding style (composer cs:check) in a throwaway container on
+php_image, the PHP floor build image, so no PHP is needed on the host. Not on
+analysis_image: PHP CS Fixer refuses a PHP minor newer than the syntax it
+knows, and the newest minor Nextcloud master runs on can be one. On the floor
+it runs as the lint-php-cs workflow of Nextcloud runs it. FIX=1 runs
+composer cs:fix instead, which rewrites the files. Install the dev tools first
+with make composer ARGS=install.
+
+ARGS is forwarded past composer's own options (composer cs:check -- <args>).
+
+  make composer ARGS=install     install the dev tools (incl. php-cs-fixer), then:
+  make cs                        check
+  make cs FIX=1                  fix the files in place
+  make cs ARGS=lib/Foo.php       check one file
 endef
 
 define help_npm
@@ -3421,14 +3454,15 @@ help::
 	@echo "  $(ct)build$(c0)                Build PHP deps + frontend (auto-detected from composer.json/package.json)"
 	@echo "  $(ct)composer$(c0) $(cv)ARGS=...$(c0)    Run any composer command in the throwaway PHP container"
 	@echo "  $(ct)npm$(c0) $(cv)ARGS=...$(c0)         Run any npm command in the throwaway Node container"
-	@echo "  $(ct)psalm$(c0) $(cv)[ARGS=...]$(c0)     Run static analysis (composer psalm) on the current composer image"
+	@echo "  $(ct)psalm$(c0) $(cv)[ARGS=...]$(c0)     Run static analysis (composer psalm) on the PHP ceiling of Nextcloud master"
+	@echo "  $(ct)cs$(c0) $(cv)[FIX=1]$(c0)           Check the coding style (composer cs:check) on the PHP floor; $(cv)FIX=1$(c0) fixes"
 	@echo "  $(ct)reuse$(c0)                Run the REUSE compliance check in the fsfe/reuse container"
 	@echo "  $(ct)dist$(c0)                 Build the distribution tarball from the shipped file set"
 	@echo "                       $(cd)→ $(tarball)$(c0)"
 	@echo "  $(ct)integrity-check$(c0)      Hold a tree against its signature.json - hashes and signature"
 	@echo "                       $(cv)DIR=<path>$(c0) or $(cv)TARBALL=<file>$(c0); needs no key, runs in CI."
 	@echo ""
-	@echo "  $(cd)PHP image per task: build on the PHP floor, composer/psalm on the current composer image ($(cv)PHP=min|max$(c0)$(cd)).$(c0)"
+	@echo "  $(cd)PHP image per task: build/cs on the PHP floor, composer/psalm on the ceiling of Nextcloud master ($(cv)PHP=min|max$(c0)$(cd)).$(c0)"
 	@echo ""
 	@echo "$(ch)Local deploy:$(c0)"
 	@echo "  $(ct)rsync$(c0)                Deploy the shipped file set into an apps/ dir via rsync (no tarball)."
