@@ -11,7 +11,10 @@
 #                rule_runner_label.go), and none of the preset labels of a
 #                self-hosted runner. Such a label exists only for the repositories
 #                of the nextcloud organisation. A runs-on: that is an expression
-#                names no label.
+#                names the labels of the literals fromJSON reads in it, the
+#                default that a variable of the organisation may override:
+#                ${{ fromJSON(vars.RUNS_ON_UBUNTU_LATEST_LOW || '"ubuntu-latest-low"') }}
+#                names ubuntu-latest-low. Any other expression names no label.
 
 import json
 import os
@@ -40,6 +43,24 @@ def go_list(text, name):
     return re.findall(r'"([^"]+)"', m.group(1))
 
 
+def expression_labels(value):
+    """The labels a runs-on: expression names: each literal of a fromJSON call in
+    it that holds a JSON string or a JSON array of strings. An expression literal
+    is quoted with ' and doubles a ' inside."""
+    labels = []
+    for args in re.findall(r'fromJSON\(([^()]*)\)', value, re.I):
+        for literal in re.findall(r"'((?:[^']|'')*)'", args):
+            try:
+                parsed = json.loads(literal.replace("''", "'"))
+            except ValueError:
+                continue
+            if isinstance(parsed, str):
+                labels.append(parsed)
+            elif isinstance(parsed, list):
+                labels += [p for p in parsed if isinstance(p, str)]
+    return labels
+
+
 def runs_on(text):
     """The labels the runs-on: keys of a workflow name, in scalar, flow or block
     form."""
@@ -60,7 +81,10 @@ def runs_on(text):
                 if not b:
                     break
                 labels.append(b.group(1).strip('\'"'))
-    return [l for l in labels if l and '${{' not in l]
+    names = []
+    for label in labels:
+        names += expression_labels(label) if '${{' in label else [label]
+    return [l for l in names if l]
 
 
 def main():
