@@ -54,6 +54,30 @@ stop() {
 	finish
 }
 
+# serve: Apache in the background, ready once status.php answers.
+serve() {
+	apache2-foreground >>"$out/apache.log" 2>&1 &
+	apache=$!
+	i=0
+	until curl -fs -o /dev/null --max-time 5 http://localhost/status.php; do
+		i=$((i + 1))
+		[ "$i" -lt 30 ] || stop apache
+		sleep 1
+	done
+}
+
+# fresh: the server forgets what it kept of the copy of the app that install
+# replaced. Apache keeps the compiled code in its opcache for
+# opcache.revalidate_freq seconds, and Nextcloud keeps the routes and more in
+# Redis under a prefix that changes only with the versions of the apps.
+fresh() {
+	kill "$apache"
+	wait "$apache"
+	php -r '$r = new Redis(); $r->connect("127.0.0.1", 6379, 1.0); $r->flushAll();' 2>"$out/redis.err" || stop redis
+	rm -f "$out/redis.err"
+	serve
+}
+
 # call <verb> <as> <path> [curl option ...]: one request, its status on stdout.
 # The OCS header is what a client that is no browser sends; with it the server
 # asks for no CSRF token.
@@ -124,12 +148,21 @@ install() {
 		return 1
 	fi
 	sed -n 's:.*<version>\(.*\)</version>.*:\1:p' "$web/custom_apps/$app/appinfo/info.xml" | head -n 1 >"$out/$phase.version"
+	# A copy with the version of the one it replaces, as the head of a pull
+	# request mostly has, is no update to the server, and its migrations would
+	# not run. Recorded as installed in a version just below its own, it is one.
+	# occ sets installed_version only with --force.
+	version=$(cat "$out/$phase.version")
+	if [ "$(occ config:app:get "$app" installed_version 2>/dev/null)" = "$version" ]; then
+		occ config:app:set "$app" installed_version --value="$version-dev" --force >"$out/$phase.same-version.txt" 2>&1
+	fi
 	occ app:enable "$app" >"$out/$phase.enable.txt" 2>&1
 	echo $? >"$out/$phase.enable.rc"
 	if occ status --output=json 2>/dev/null | grep -q '"needsDbUpgrade":true'; then
 		occ upgrade --no-interaction >"$out/$phase.upgrade.txt" 2>&1
 		echo $? >"$out/$phase.upgrade.rc"
 	fi
+	fresh
 	if [ "$(cat "$out/$phase.enable.rc")" != 0 ] || [ "$(cat "$out/$phase.upgrade.rc" 2>/dev/null || echo 0)" != 0 ]; then
 		echo enable >"$out/$phase.stopped"
 		return 1
@@ -156,13 +189,7 @@ rm -f "$out/redis.err"
 	occ config:system:set memcache.locking --value='\OC\Memcache\Redis'
 } >"$out/config.txt" 2>&1 || stop config
 
-apache2-foreground >"$out/apache.log" 2>&1 &
-i=0
-until curl -fs -o /dev/null --max-time 5 http://localhost/status.php; do
-	i=$((i + 1))
-	[ "$i" -lt 30 ] || stop apache
-	sleep 1
-done
+serve
 
 OC_PASS=${user#*:} occ user:add --password-from-env "${user%%:*}" >"$out/user.txt" 2>&1
 

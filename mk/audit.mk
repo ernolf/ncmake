@@ -1148,7 +1148,9 @@ in a container beside it. Three phases run in the same container:
   base      the server without the app; an app the server ships is disabled
   previous  the previous release of the app
   app       the staged app, replacing the previous release as an update would,
-            with occ upgrade where the server asks for it
+            with occ upgrade where the server asks for it; a copy of the same
+            version counts as an update, and Apache restarts on an emptied
+            Redis, so no request runs what the previous release left cached
 Each phase sends its requests twice to warm up and then profile_rounds times
 ($(profile_rounds)) to count. The requests that are not the app's: PROPFIND
 with Depth: 1 on the files of the admin and on a folder of 200 files, PUT, GET
