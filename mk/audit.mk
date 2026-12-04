@@ -1177,6 +1177,11 @@ spread of the rounds; times and memory are shown, and no finding rests on them.
   [!] the app runs the same query with the same parameters twice in one
       request, or the same query with 5 or more different parameters
   [!] a request has more queries than with the previous release
+  [!] a request fails worse than with the previous release: with an error
+      where there was none, or with a server error where there was a client
+      error
+  [!] the server recorded no profile for a request with the app, so nothing
+      of it was measured
   [!] the server did not start, did not reach Redis, or the app does not enable
   [!] profile_requests is no list of "<VERB> <path>" pairs
   [i] no server image for a major the app declares
@@ -1187,7 +1192,8 @@ spread of the rounds; times and memory are shown, and no finding rests on them.
 
 Neither container publishes a port, and both are removed after the run. What
 each run left stays in build/profile/<tag>: per phase and round the queries
-with their parameters and backtrace frame, and the cache operations.
+with their parameters and backtrace frame, the cache operations, and the
+status curl received for each request, also one without a profile.
 
 Examples:
   make build && make profile        the highest declared major
