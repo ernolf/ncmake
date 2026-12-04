@@ -189,6 +189,8 @@ Someone who only builds and installs an app never needs `dev-init`.
 
 In stub mode the per-machine cache refreshes itself at most once per `NCMAKE_TTL_MIN` (default 1440 minutes) with a conditional GET, so being offline or an unchanged upstream costs nothing. A committed full copy never modifies itself. `make self-update` fetches the newest Makefile immediately and drops the ETag. `NCMAKE_REF` pins ncmake to a branch or tag, and the cache is keyed by that ref, so pinned and unpinned apps coexist on one machine.
 
+Every network call ncmake makes on the host runs through `lib/retry.sh` of the ncmake repo, cached as `retry.sh-<ref>` beside the Makefile: up to `RETRY_MAX` tries (default 30), `RETRY_PAUSE` seconds apart (default 10). A lost or refused connection, a timeout and HTTP 408, 429 and 5xx are tried again, a final answer such as HTTP 404 fails at once, and a fetch ncmake can do without, such as the refresh of a cached copy, gives up at once offline. Never wrap a target, or a call inside `ncmake.mk`, in a retry loop of its own.
+
 This skill is a copy that does not refresh itself. `make skill-install` fetches `SKILL.md` and `references/` from the same `NCMAKE_REF` into `skill_dir` (default `~/.claude/skills/ncmake`), removes a reference file the ref no longer has, and says whether the skill was installed, updated or already current; run it again after `make self-update`.
 
 ## Troubleshooting
@@ -205,6 +207,7 @@ This skill is a copy that does not refresh itself. `make skill-install` fetches 
 | `make stable-branch` refuses | not on `main`, uncommitted changes, the line has no tag, is the current or a newer line, the branch name lacks the `stable` prefix, or the branch exists only locally (then `git switch <branch>`) |
 | `make tag` refuses | the tag exists, `make changelog-lint` reports a `[!]` finding or, without the audit module, `CHANGELOG.md` has no section for this version (run `make changelog`; `NO_CHANGELOG_LINT=1` tags regardless), `make secrets-audit` found a key or a token in what ships (take it out and revoke it; `NO_SECRETS_AUDIT=1` tags regardless), or the working tree is not clean - commit, stash or remove what `git status --short` lists, untracked files included |
 | `workflows-install` or `workflows-update` refuses | with `COMMIT=1`/`PR=1` not on `main` or a `stable*` branch, or the branch exists locally or on origin; merge, close or delete it, then run the target again |
+| `WARNING: <call> failed (...); try N of 30 in 10 seconds.` | a network call failed and `lib/retry.sh` tries it again, up to `RETRY_MAX` times; the line after the last try is an `ERROR`. `RETRY_MAX=1` makes a single try |
 | `could not fetch .../lib/<file> - network?` | the analysers are not in the cache and the download failed; check the network and run the target again |
 | `bundle-report` names no packages | the build ships no source maps, so the bytes cannot be attributed; the per-file sizes still hold |
 | `build-verify` names a file as differing | the committed build output did not come from this source; run `make dist-clean && make build` and commit what the build writes |

@@ -79,41 +79,36 @@ import json
 import os
 import pathlib
 import re
-import socket
 import subprocess
 import sys
-import time
-import urllib.error
-import urllib.request
+import tempfile
 
 WF_DIR = '.github/workflows'
 LOCK = os.path.join(WF_DIR, '.ncmake-workflows.json')
 SOURCES = os.environ.get('wf_sources', '').split()
 SHORTHAND = re.compile(r'^([\w.-]+)/([\w.-]+)(?:@([^:]+))?(?::(.+))?$$')
 
-RETRY_HTTP = (408, 429, 500, 502, 503, 504)
-
 def fetch(url):
-    headers = {'User-Agent': 'ncmake'}
+    headers = ['User-Agent: ncmake']
     # Anonymous, the contents API allows 60 requests per hour and source IP, which
     # a hosted runner shares with every other job on it; a token, where the
     # environment offers one, raises that to 5000, as for make dev-init.
     tok = os.environ.get('GITHUB_TOKEN') or os.environ.get('GH_TOKEN')
     if tok and url.startswith('https://api.github.com/'):
-        headers['Authorization'] = 'Bearer ' + tok
-    req = urllib.request.Request(url, headers=headers)
-    # The same transient errors curl_retry retries, with the same pause.
-    for attempt in range(4):
-        try:
-            with urllib.request.urlopen(req, timeout=30) as r:
-                return r.read()
-        except urllib.error.HTTPError as e:
-            if e.code not in RETRY_HTTP or attempt == 3:
-                raise
-        except (urllib.error.URLError, socket.timeout) as e:
-            if not isinstance(getattr(e, 'reason', e), socket.timeout) or attempt == 3:
-                raise
-        time.sleep(10)
+        headers.append('Authorization: Bearer ' + tok)
+    # Through the retry of the core. The headers go to curl in a file only this
+    # user can read, so the token does not show in the process list.
+    retry = os.environ.get('ncmake_retry_sh', '')
+    fd, hdr = tempfile.mkstemp()
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            f.write(''.join(h + '\n' for h in headers))
+        run = subprocess.run((['sh', retry] if retry else []) + ['curl', '-fsSL', '--connect-timeout', '30', '--speed-time', '30', '--speed-limit', '1', '-H', '@' + hdr, url], stdout=subprocess.PIPE)
+    finally:
+        os.unlink(hdr)
+    if run.returncode != 0:
+        raise RuntimeError('curl %s failed (exit %d)' % (url, run.returncode))
+    return run.stdout
 
 def urls(src):
     m = SHORTHAND.match(src)
@@ -418,7 +413,7 @@ else:
 endef
 export wf_tool
 
-wf_run = mkdir -p "$(cache_dir)" && printf '%s\n' "$$wf_tool" > "$(cache_dir)/ncmake_workflows.py" && wf_runner_rewrite='$(wf_runner_rewrite)' python3 "$(cache_dir)/ncmake_workflows.py"
+wf_run = mkdir -p "$(cache_dir)" && printf '%s\n' "$$wf_tool" > "$(cache_dir)/ncmake_workflows.py" && ncmake_retry_sh='$(ncmake_retry_sh)' wf_runner_rewrite='$(wf_runner_rewrite)' python3 "$(cache_dir)/ncmake_workflows.py"
 
 # COMMIT / PR: by default both targets only rewrite the files in place - that is
 # what the workflow updater relies on, so it stays flag-free. COMMIT=1 puts the
