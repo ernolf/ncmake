@@ -347,7 +347,7 @@ server_deps = d=$(1)/deps/$$t; added=; tab=$$(printf '\t'); mkdir -p $$d || exit
 		if [ "$$state" = ok ]; then \
 			echo "==> Nextcloud $$t lacks the app of OCA\\$$ns: $$id $$version from the App Store" >&2; \
 			state=download-failed; rm -rf $$d/.dl && mkdir -p $$d/.dl || exit 1; \
-			if curl -fsSL $(curl_retry) --proto '=https' --max-filesize 209715200 "$$url" -o $$d/.dl/app.tar.gz \
+			if $(retry) curl -fsSL --proto '=https' --max-filesize 209715200 "$$url" -o $$d/.dl/app.tar.gz \
 				&& tar xzf $$d/.dl/app.tar.gz -C $$d/.dl --no-same-owner --no-same-permissions 2>/dev/null \
 				&& [ -f $$d/.dl/$$id/appinfo/info.xml ]; then \
 				state=namespace; \
@@ -436,7 +436,7 @@ php_audit_fetch = sh -c ' \
 	if [ ! -e "$$dir/.complete" ]; then \
 		mkdir -p "$(php_audit_tools)" && t=$$(mktemp -d "$(php_audit_tools)/.fetch.XXXXXX") || exit 1; \
 		echo "==> Fetching nikic/php-parser $$ver from GitHub" >&2; \
-		if curl -fsSL $(curl_retry) "$$url" -o "$$t/src.tar.gz" && mkdir "$$t/x" \
+		if $(retry) curl -fsSL "$$url" -o "$$t/src.tar.gz" && mkdir "$$t/x" \
 			&& tar -xzf "$$t/src.tar.gz" -C "$$t/x" --strip-components=1 --no-same-owner \
 			&& [ -f "$$t/x/lib/PhpParser/ParserFactory.php" ] && : >"$$t/x/.complete"; then \
 			[ -e "$$dir" ] || mv "$$t/x" "$$dir"; \
@@ -688,7 +688,7 @@ ifneq ($(TARBALL),)
 	$(if $(install_phpunit),@echo "ERROR: PHPUNIT=1 and COVERAGE=1 run the tests of the checkout; a tarball does not ship them - leave TARBALL= out" >&2; exit 1)
 	@src='$(TARBALL)'; dir=$(install_tarball_dir); rm -rf $$dir && mkdir -p $$dir/tree || exit 1; \
 	case "$$src" in \
-		https://*) echo "==> Downloading $$src" >&2; curl -fsSL --proto '=https' --max-filesize 209715200 -o $$dir/app.tar.gz "$$src" || { echo "ERROR: could not download $$src" >&2; exit 1; }; file=$$dir/app.tar.gz ;; \
+		https://*) echo "==> Downloading $$src" >&2; $(retry) curl -fsSL --proto '=https' --max-filesize 209715200 -o $$dir/app.tar.gz "$$src" || { echo "ERROR: could not download $$src" >&2; exit 1; }; file=$$dir/app.tar.gz ;; \
 		*://*) echo "ERROR: TARBALL= takes a file or an https URL, not $$src" >&2; exit 1 ;; \
 		*) file=$$src; [ -f "$$file" ] || { echo "ERROR: $$file is no file" >&2; exit 1; } ;; \
 	esac; \
@@ -775,7 +775,7 @@ profile: check-app
 	if [ -z "$$state" ]; then \
 		echo "==> previous release $${version:-$$source}" >&2; \
 		case "$$source" in \
-			http://*|https://*) curl -fsSL $(curl_retry) "$$source" -o $(profile_dir)/previous.tar.gz || state=download-failed ;; \
+			http://*|https://*) $(retry) curl -fsSL "$$source" -o $(profile_dir)/previous.tar.gz || state=download-failed ;; \
 			*) cp "$$source" $(profile_dir)/previous.tar.gz || state=download-failed ;; \
 		esac; \
 	fi; \

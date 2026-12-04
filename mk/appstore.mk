@@ -61,10 +61,10 @@ fetch-apps:
 	_etag=""; \
 	test -f "$(apps_etag)" && _etag=$$(cat "$(apps_etag)"); \
 	if [ -n "$$_etag" ] && [ -f "$(apps_cache)" ]; then \
-		_http=$$(curl -sL --compressed -D /tmp/.ncmake_hdrs -o /tmp/.ncmake_apps_new -w "%{http_code}" \
+		_http=$$($(retry_offline) curl -fsL --compressed -D /tmp/.ncmake_hdrs -o /tmp/.ncmake_apps_new -w "%{http_code}" \
 			-H "If-None-Match: $$_etag" "$(appstore_api)/apps.json"); \
 	else \
-		_http=$$(curl -sL --compressed -D /tmp/.ncmake_hdrs -o /tmp/.ncmake_apps_new -w "%{http_code}" \
+		_http=$$($(retry) curl -fsL --compressed -D /tmp/.ncmake_hdrs -o /tmp/.ncmake_apps_new -w "%{http_code}" \
 			"$(appstore_api)/apps.json"); \
 	fi; \
 	case "$$_http" in \
@@ -153,7 +153,7 @@ register: check-app
 # process warns, installations could not update from it, so that asks first.
 publish: check-app
 	$(require_cert_dir)
-	@set -e; $(net_retry); \
+	@set -e; \
 	url="$(URL)"; \
 	if [ -z "$$url" ]; then \
 		if [ -n "$(GH)" ]; then read -p "Download URL [$(release_url)]: " url; url="$${url:-$(release_url)}"; \
@@ -170,7 +170,7 @@ publish: check-app
 		[ "$$s3" = releases ] && [ "$$s4" = download ] && [ -n "$$tag" ] && [ -n "$$file" ] && gh_ok=1; \
 	fi; \
 	if [ -n "$$gh_ok" ]; then \
-		pre=$$(net_retry gh release view "$$tag" -R "$$slug" --json isPrerelease -q .isPrerelease); \
+		pre=$$($(retry) gh release view "$$tag" -R "$$slug" --json isPrerelease -q .isPrerelease); \
 		case "$$tag" in *-*) prever=1;; *) prever=;; esac; \
 		if [ -n "$$prever" ] && [ -n "$(NIGHTLY)" ]; then \
 			read -p "$$tag is a pre-release version, which belongs in the store as a regular release - as a nightly, installations cannot update from it. Publish as NIGHTLY anyway? [y/N] " yn; \
@@ -185,9 +185,9 @@ publish: check-app
 	fi; \
 	echo "Downloading $$url ..."; \
 	if [ -n "$$gh_ok" ]; then \
-		net_retry gh release download "$$tag" -R "$$slug" -p "$$file" -D "$$tmpd" --clobber || { echo "gh release download failed" >&2; exit 1; }; \
+		$(retry) gh release download "$$tag" -R "$$slug" -p "$$file" -D "$$tmpd" --clobber || { echo "gh release download failed" >&2; exit 1; }; \
 	else \
-		curl -fL $(curl_retry) "$$url" -o "$$asset" || { echo "download failed: $$url" >&2; exit 1; }; \
+		$(retry) curl -fL "$$url" -o "$$asset" || { echo "download failed: $$url" >&2; exit 1; }; \
 	fi; \
 	test -s "$$asset" || { echo "ERROR: downloaded asset is empty or missing: $$asset" >&2; exit 1; }; \
 	echo "Computing signature over the downloaded asset..."; \
@@ -257,7 +257,7 @@ delete-release: check-app fetch-apps
 
 # Show ratings for this app from the App Store
 ratings: check-app
-	@curl -sf "$(appstore_api)/ratings.json" 2>/dev/null \
+	@$(retry) curl -fs "$(appstore_api)/ratings.json" \
 	| python3 -c "import sys,json;d=json.load(sys.stdin);own=[r for r in d if r.get('app')=='$(app_id)'];avg=round(sum(r['rating'] for r in own)/len(own)*5,2) if own else None;print(json.dumps({'app':'$(app_id)','count':len(own),'avgRating':avg,'ratings':[{'rating':round(r['rating']*5,1),'ratedAt':r['ratedAt'],'comment':next(iter(r.get('translations',{}).values()),{}).get('comment','')} for r in sorted(own,key=lambda r:r['ratedAt'],reverse=True)]},indent=2))" 2>/dev/null \
 	|| echo "Failed to fetch ratings."
 

@@ -22,26 +22,45 @@ ncmake_ref      = $(or $(NCMAKE_REF),main)
 ncmake_raw      = https://raw.githubusercontent.com/ernolf/ncmake/$(ncmake_ref)
 ncmake_url      = $(ncmake_raw)/core/Makefile
 NCMAKE_TTL_MIN ?= 1440
-# For a fetch whose failure costs something: after a timeout or an HTTP 408, 429,
-# 500, 502, 503 or 504 answer, curl tries three more times, 10 seconds apart, so a
-# connect timeout that lasts a minute does not use up every attempt. A 404 for a
-# missing ref, a failed name lookup or a refused connection fails at once, so an
-# offline host does not wait.
-curl_retry      = --retry 3 --retry-delay 10
-# gh and git have no retry of their own. net_retry runs a call that reaches GitHub
-# and, when it fails, tries three more times, 10 seconds apart, like curl_retry.
-# Each failed try is named on stderr, so a target never stops without saying why.
-# It is for calls that are safe to repeat; a recipe defines it with $(net_retry);
-# before the first use.
-net_retry       = net_retry() { _nr_n=1; while :; do "$$@" && return 0; _nr_rc=$$?; if [ $$_nr_n -ge 4 ]; then echo "ERROR: $$1 $$2 $$3 failed $$_nr_n times (exit $$_nr_rc)." >&2; return $$_nr_rc; fi; echo "WARNING: $$1 $$2 $$3 failed (exit $$_nr_rc); try $$((_nr_n + 1)) of 4 in 10 seconds." >&2; _nr_n=$$((_nr_n + 1)); sleep 10; done; }
+ncmake_cache   := $(if $(NCMAKE),$(patsubst %/,%,$(dir $(NCMAKE))),$(if $(XDG_CACHE_HOME),$(XDG_CACHE_HOME),$(HOME)/.cache)/ncmake)
+# Every network call runs through lib/retry.sh of the ncmake repo: it tries a call
+# up to RETRY_MAX times, RETRY_PAUSE seconds apart, and says itself which failures
+# it tries again. It reads both from the environment, so they can be set there, on
+# the command line or in ncmake.mk. The script is cached as retry.sh-<ref> beside
+# this file and refreshed like it.
+RETRY_MAX   ?= 30
+RETRY_PAUSE ?= 10
+export RETRY_MAX RETRY_PAUSE
+ncmake_retry_path = $(ncmake_cache)/retry.sh-$(ncmake_ref)
+# ncmake_curl_fn defines ncmake_curl, which runs curl through the script with
+# --fail-offline, for a fetch while make reads its makefiles and for the refresh of
+# a cached copy: both go on without the network, so an offline host must not wait.
+# Where the script is missing, it is fetched first with a single try, and where
+# that fails as well, curl runs once. The two variables are passed by hand, since
+# before make 4.4 a $(shell) does not get what make exports.
+ncmake_curl_fn = ncmake_retry_get() { [ ! -s "$(ncmake_retry_path)" ] || return 0; mkdir -p "$(ncmake_cache)"; curl -fsL "$(ncmake_raw)/lib/retry.sh" -o "$(ncmake_retry_path).new"; if [ -s "$(ncmake_retry_path).new" ]; then mv "$(ncmake_retry_path).new" "$(ncmake_retry_path)"; else rm -f "$(ncmake_retry_path).new"; return 1; fi; }; ncmake_curl() { if ncmake_retry_get; then RETRY_MAX="$(RETRY_MAX)" RETRY_PAUSE="$(RETRY_PAUSE)" sh "$(ncmake_retry_path)" --fail-offline curl "$$@"; else curl "$$@"; fi; };
+# A recipe puts $(retry) in front of a call, or $(retry_offline) for one that goes
+# on without the network. The script is fetched or refreshed where a recipe uses it,
+# as the analyser libraries are, so no other target pays for it; where it cannot be
+# had, the prefix is empty and the call runs once.
+ncmake_retry_sh = $(shell $(ncmake_fetch_fn) ncmake_retry_get && ncmake_fetch "$(ncmake_retry_path)" "$(ncmake_raw)/lib/retry.sh"; test -s "$(ncmake_retry_path)" && echo "$(ncmake_retry_path)")
+retry           = $(if $(ncmake_retry_sh),sh "$(ncmake_retry_path)")
+retry_offline   = $(if $(ncmake_retry_sh),sh "$(ncmake_retry_path)" --fail-offline)
+# retry_fn defines the shell function ncmake_retry, the same prefix for shell code
+# that make exports, such as branch_flow: make expands an exported variable for
+# every recipe it runs, where $(retry) would look for the script each time.
+retry_fn        = ncmake_retry() { ( $(ncmake_fetch_fn) ncmake_retry_get && ncmake_fetch "$(ncmake_retry_path)" "$(ncmake_raw)/lib/retry.sh" ); if [ -s "$(ncmake_retry_path)" ]; then sh "$(ncmake_retry_path)" "$$@"; else "$$@"; fi; }
 # net_create <check> <command...> is for a call that creates something on GitHub.
 # A lost answer can hide a call that went through, so before each further try the
 # shell command <check> runs; when it prints the object, that is the result and
-# nothing is created twice. $(net_create); defines net_retry as well.
-net_create      = $(net_retry); net_create() { _nc_check=$$1; shift; _nc_n=1; while :; do "$$@" && return 0; _nc_rc=$$?; if [ $$_nc_n -ge 4 ]; then echo "ERROR: $$1 $$2 $$3 failed $$_nc_n times (exit $$_nc_rc)." >&2; return $$_nc_rc; fi; echo "WARNING: $$1 $$2 $$3 failed (exit $$_nc_rc); checking in 10 seconds whether it went through." >&2; sleep 10; _nc_found=$$(net_retry eval "$$_nc_check") || return $$_nc_rc; if [ -n "$$_nc_found" ]; then printf '%s\n' "$$_nc_found"; return 0; fi; _nc_n=$$((_nc_n + 1)); done; }
+# nothing is created twice. The check is a command of the recipe's shell, which
+# retry.sh cannot run, so net_create counts the tries itself, on the same terms; a
+# check that fails counts as a failed try. A recipe defines it with $(net_create);
+# before the first use.
+net_create      = net_create() { _nc_check=$$1; shift; _nc_n=1; "$$@" && return 0; _nc_rc=$$?; while [ $$_nc_n -lt $$RETRY_MAX ]; do _nc_n=$$((_nc_n + 1)); echo "WARNING: $$1 $$2 $$3 failed (exit $$_nc_rc); checking in $$RETRY_PAUSE seconds whether it went through, then try $$_nc_n of $$RETRY_MAX." >&2; sleep $$RETRY_PAUSE; if _nc_found=$$(eval "$$_nc_check"); then if [ -n "$$_nc_found" ]; then printf '%s\n' "$$_nc_found"; return 0; fi; "$$@" && return 0; _nc_rc=$$?; else _nc_rc=$$?; fi; done; echo "ERROR: $$1 $$2 $$3 failed $$_nc_n times (exit $$_nc_rc)." >&2; return $$_nc_rc; }
 ifneq ($(NCMAKE),)
   ifneq ($(shell find "$(NCMAKE)" -mmin +$(NCMAKE_TTL_MIN) 2>/dev/null),)
-    $(shell curl -fsSL $(curl_retry) --etag-compare "$(NCMAKE).etag" --etag-save "$(NCMAKE).etag" "$(ncmake_url)" -o "$(NCMAKE).new" 2>/dev/null; \
+    $(shell $(ncmake_curl_fn) ncmake_curl -fsL --etag-compare "$(NCMAKE).etag" --etag-save "$(NCMAKE).etag" "$(ncmake_url)" -o "$(NCMAKE).new"; \
       if [ -s "$(NCMAKE).new" ]; then mv "$(NCMAKE).new" "$(NCMAKE)"; else rm -f "$(NCMAKE).new"; fi; touch "$(NCMAKE)")
   endif
 endif
@@ -52,14 +71,18 @@ endif
 # installs an app never sees their targets. Cached next to the core Makefile
 # and refreshed with the same TTL mechanism; included at the END of this file
 # so module help:: sections print after the core help.
-ncmake_cache   := $(if $(NCMAKE),$(patsubst %/,%,$(dir $(NCMAKE))),$(if $(XDG_CACHE_HOME),$(XDG_CACHE_HOME),$(HOME)/.cache)/ncmake)
+# A module that is not newer than this file is refreshed as well: a new core no
+# longer defines what an older module may still call, and every check of the core
+# touches it. A failed refresh leaves such a module untouched, so the next run
+# tries again; one that has only outlived the TTL waits for the next.
 ncmake_modules := $(wildcard $(ncmake_cache)/*.mk-$(ncmake_ref))
 ifneq ($(ncmake_modules),)
-  ifneq ($(shell find $(ncmake_modules) -mmin +$(NCMAKE_TTL_MIN) 2>/dev/null),)
-    $(shell for f in $(ncmake_modules); do \
+  ifneq ($(shell find $(ncmake_modules) \( -mmin +$(NCMAKE_TTL_MIN) -o ! -newer "$(this_ncmake)" \) 2>/dev/null),)
+    $(shell $(ncmake_curl_fn) for f in $(ncmake_modules); do \
         m=$$(basename "$$f"); m=$${m%-$(ncmake_ref)}; \
-        curl -fsSL $(curl_retry) --etag-compare "$$f.etag" --etag-save "$$f.etag" "$(ncmake_raw)/mk/$$m" -o "$$f.new" 2>/dev/null; \
-        if [ -s "$$f.new" ]; then mv "$$f.new" "$$f"; else rm -f "$$f.new"; fi; touch "$$f"; done)
+        if ncmake_curl -fsL --etag-compare "$$f.etag" --etag-save "$$f.etag" "$(ncmake_raw)/mk/$$m" -o "$$f.new"; then \
+          if [ -s "$$f.new" ]; then mv "$$f.new" "$$f"; else rm -f "$$f.new"; fi; touch "$$f"; \
+        else rm -f "$$f.new"; test -n "$$(find "$$f" ! -newer "$(this_ncmake)")" || touch "$$f"; fi; done)
   endif
 endif
 
@@ -271,7 +294,7 @@ no_runtime   = sh -c 'echo >&2; echo "ERROR: no container runtime found (podman/
 # value of it is first needed, and refreshed on the same TTL and ETag terms as this
 # file. ncmake_fetch_fn defines the shell function that fetches one file, here and
 # for the analyser libraries. Offline before the first fetch, a value is empty.
-ncmake_fetch_fn = ncmake_fetch() { t=$$1 u=$$2; mkdir -p "$${t%/*}"; if [ ! -s "$$t" ]; then curl -fsSL $(curl_retry) "$$u" -o "$$t" 2>/dev/null; test -s "$$t" || rm -f "$$t"; elif [ -n "$$(find "$$t" -mmin +$(NCMAKE_TTL_MIN) 2>/dev/null)" ]; then curl -fsSL $(curl_retry) --etag-compare "$$t.etag" --etag-save "$$t.etag" "$$u" -o "$$t.new" 2>/dev/null; if [ -s "$$t.new" ]; then mv "$$t.new" "$$t"; else rm -f "$$t.new"; fi; touch "$$t"; fi; };
+ncmake_fetch_fn = $(ncmake_curl_fn) ncmake_fetch() { t=$$1 u=$$2; mkdir -p "$${t%/*}"; if [ ! -s "$$t" ]; then ncmake_curl -fsL "$$u" -o "$$t"; test -s "$$t" || rm -f "$$t"; elif [ -n "$$(find "$$t" -mmin +$(NCMAKE_TTL_MIN) 2>/dev/null)" ]; then ncmake_curl -fsL --etag-compare "$$t.etag" --etag-save "$$t.etag" "$$u" -o "$$t.new"; if [ -s "$$t.new" ]; then mv "$$t.new" "$$t"; else rm -f "$$t.new"; fi; touch "$$t"; fi; };
 # $(call ncmake_data_file,<name>) fetches data/<name>.json where needed and names
 # the cached file. $(call ncmake_data,<name>,<keys>) is the value the keys lead to
 # below "values", one key per word: a list comes back as words, anything missing
@@ -461,9 +484,9 @@ image_prep = sh -c ' \
 	case "$$checked" in ""|*[!0-9]*) checked=0 ;; esac; \
 	sources() { \
 		if [ -n "$$url" ]; then mkdir -p "$${list%/*}"; \
-			if [ ! -s "$$list" ]; then curl -fsSL $(curl_retry) "$$url" -o "$$list" 2>/dev/null; [ -s "$$list" ] || rm -f "$$list"; \
+			if [ ! -s "$$list" ]; then $(retry_offline) curl -fsL "$$url" -o "$$list"; [ -s "$$list" ] || rm -f "$$list"; \
 			elif [ -n "$$(find "$$list" -mmin +$(NCMAKE_TTL_MIN) 2>/dev/null)" ]; then \
-				curl -fsSL $(curl_retry) --etag-compare "$$list.etag" --etag-save "$$list.etag" "$$url" -o "$$list.new" 2>/dev/null; \
+				$(retry_offline) curl -fsL --etag-compare "$$list.etag" --etag-save "$$list.etag" "$$url" -o "$$list.new"; \
 				if [ -s "$$list.new" ]; then mv "$$list.new" "$$list"; else rm -f "$$list.new"; fi; touch "$$list"; \
 			fi; \
 		fi; \
@@ -582,7 +605,7 @@ container_run  = $(call container_prep,$(1)) && $(container) $(2) $(1)
 # the published image, is the default of its ARG extensions.
 php_containerfile_url    = https://raw.githubusercontent.com/ernolf/ncmake-images/main/php/Containerfile
 php_containerfile        = $(ncmake_cache)/php-Containerfile
-php_containerfile_fetch  = mkdir -p "$(ncmake_cache)" && if [ ! -s "$(php_containerfile)" ]; then curl -fsSL $(curl_retry) "$(php_containerfile_url)" -o "$(php_containerfile)" 2>/dev/null; [ -s "$(php_containerfile)" ] || rm -f "$(php_containerfile)"; elif [ -n "$$(find "$(php_containerfile)" -mmin +$(NCMAKE_TTL_MIN) 2>/dev/null)" ]; then curl -fsSL $(curl_retry) --etag-compare "$(php_containerfile).etag" --etag-save "$(php_containerfile).etag" "$(php_containerfile_url)" -o "$(php_containerfile).new" 2>/dev/null; if [ -s "$(php_containerfile).new" ]; then mv "$(php_containerfile).new" "$(php_containerfile)"; else rm -f "$(php_containerfile).new"; fi; touch "$(php_containerfile)"; fi
+php_containerfile_fetch  = $(ncmake_fetch_fn) ncmake_fetch "$(php_containerfile)" "$(php_containerfile_url)"
 php_containerfile_need   = { $(php_containerfile_fetch); test -s "$(php_containerfile)" || { echo "ERROR: could not fetch $(php_containerfile_url) - network?" >&2; exit 1; }; }
 php_extensions_published = $(shell $(php_containerfile_fetch); sed -n 's/^ARG extensions="\(.*\)"$$/\1/p' "$(php_containerfile)" 2>/dev/null)
 php_extensions ?= $(php_extensions_published)
@@ -634,7 +657,7 @@ node_fetch = sh -c ' \
 		*) echo "ERROR: nodejs.org has no Linux build of Node.js for $$(uname -m)" >&2; exit 1 ;; esac; \
 	mkdir -p "$$dir" || exit 1; idx=$$dir/index.json; \
 	if [ ! -s "$$idx" ] || [ -n "$$(find "$$idx" -mmin +$(IMAGE_CHECK_MIN) 2>/dev/null)" ]; then \
-		t=$$(mktemp "$$idx.XXXXXX") && { curl -fsSL $(curl_retry) "$$url/index.json" -o "$$t" 2>/dev/null && [ -s "$$t" ] && mv -f "$$t" "$$idx" || rm -f "$$t"; }; \
+		t=$$(mktemp "$$idx.XXXXXX") && { if [ -s "$$idx" ]; then $(retry_offline) curl -fsL "$$url/index.json" -o "$$t"; else $(retry) curl -fsSL "$$url/index.json" -o "$$t"; fi && [ -s "$$t" ] && mv -f "$$t" "$$idx" || rm -f "$$t"; }; \
 	fi; \
 	v=$$(grep "^{\"version\":\"v[0-9]" "$$idx" 2>/dev/null | grep "\"linux-$$arch\"" \
 		| if [ "$$line" = lts ]; then grep -v "\"lts\":false"; else grep "^{\"version\":\"v$$line\."; fi \
@@ -642,7 +665,7 @@ node_fetch = sh -c ' \
 	rel=$$dir/$$v-linux-$$arch; \
 	if [ -n "$$v" ] && [ ! -x "$$rel/bin/node" ] && t=$$(mktemp -d "$$dir/.fetch.XXXXXX"); then \
 		echo "==> Fetching Node.js $$v for linux-$$arch from nodejs.org" >&2; f=node-$$v-linux-$$arch.tar.gz; \
-		if curl -fsSL $(curl_retry) "$$url/$$v/$$f" -o "$$t/$$f" && curl -fsSL $(curl_retry) "$$url/$$v/SHASUMS256.txt" -o "$$t/SHASUMS256.txt" \
+		if $(retry) curl -fsSL "$$url/$$v/$$f" -o "$$t/$$f" && $(retry) curl -fsSL "$$url/$$v/SHASUMS256.txt" -o "$$t/SHASUMS256.txt" \
 			&& ( cd "$$t" && grep " $$f\$$" SHASUMS256.txt | sha256sum -c - >/dev/null ) \
 			&& mkdir "$$t/node" && tar -xzf "$$t/$$f" -C "$$t/node" --strip-components=1 --no-same-owner; then \
 			find "$$t/node/include/node/openssl/archs" -mindepth 1 -maxdepth 1 ! -name "$$ossl" -exec rm -rf {} + 2>/dev/null; \
@@ -938,10 +961,11 @@ BODY   ?=
 # The blank line above the rule in the pull request body is load bearing: '---'
 # right after a line of text makes that line a heading instead of drawing a rule.
 define branch_flow
+$(retry_fn)
 $(net_create)
 flow_require_no_remote_branch() {
     branch="$$1"
-    remote=$$(net_retry git ls-remote --heads origin "$$branch") || {
+    remote=$$(ncmake_retry git ls-remote --heads origin "$$branch") || {
         echo "Could not ask origin whether '$$branch' exists - not committing or pushing." >&2
         return 1
     }
@@ -998,7 +1022,7 @@ flow_pr() {
     else
         body=$$(printf '%s\n\n---\n\n%s\n' "$$bullets" "$$text")
     fi
-    net_retry git push -u origin "$$branch" || return 1
+    ncmake_retry git push -u origin "$$branch" || return 1
     net_create 'gh pr list --head "$$branch" --base "$$base" --state open --json url -q ".[].url"' \
         gh pr create --base "$$base" --head "$$branch" --title "$$title" --body "$$body"
 }
@@ -1274,13 +1298,13 @@ version: check-app
 	echo "$$cur; after the merge you tag it with 'make tag'."; \
 	if echo "$(gh_slug)" | grep -qE '^[^/:]+/[^/]+$$'; then \
 		tok="$${GITHUB_TOKEN:-$$GH_TOKEN}"; \
-		set -- -sS --max-time 10 $(curl_retry) -H 'User-Agent: ncmake'; \
+		set -- -s --max-time 10 -H 'User-Agent: ncmake'; \
 		test -z "$$tok" || set -- "$$@" -H "Authorization: Bearer $$tok"; \
 		api="https://api.github.com/repos/$(gh_slug)"; \
-		state=$$(curl "$$@" "$$api/branches/$$cur" 2>/dev/null | python3 -c 'import json,sys; d = json.load(sys.stdin); print("missing" if d.get("message") == "Branch not found" else "found" if "name" in d else "")' 2>/dev/null); \
+		state=$$($(retry_offline) curl "$$@" "$$api/branches/$$cur" | python3 -c 'import json,sys; d = json.load(sys.stdin); print("missing" if d.get("message") == "Branch not found" else "found" if "name" in d else "")' 2>/dev/null); \
 		case "$$state" in \
 		missing) echo "$$cur is not on origin yet: push it (git push -u origin $$cur) before a PR against it is possible.";; \
-		found) rules=$$(curl "$$@" "$$api/rules/branches/$$cur" 2>/dev/null | python3 -c 'import json,sys; print(" ".join(r["type"] for r in json.load(sys.stdin)))' 2>/dev/null); \
+		found) rules=$$($(retry_offline) curl "$$@" "$$api/rules/branches/$$cur" | python3 -c 'import json,sys; print(" ".join(r["type"] for r in json.load(sys.stdin)))' 2>/dev/null); \
 			case " $$rules " in *" pull_request "*) echo "A ruleset on $$cur requires a pull request: no direct push.";; esac;; \
 		esac; \
 	fi; \
@@ -1521,7 +1545,7 @@ tag: check-app
 		mkdir -p "$(cache_dir)"; printf 'Release %s\n' "$$ver" > "$(tag_message)"; \
 		$(tag_hook) || exit 1; \
 		git tag -s "v$$ver" -F "$(tag_message)" || exit 1; \
-		$(net_retry); net_retry git push origin "v$$ver" || { echo "The tag v$$ver exists here but not on origin: git push origin v$$ver" >&2; exit 1; }; \
+		$(retry) git push origin "v$$ver" || { echo "The tag v$$ver exists here but not on origin: git push origin v$$ver" >&2; exit 1; }; \
 		case "$$(git rev-parse --abbrev-ref HEAD)" in stable*) \
 			echo "==> v$$ver belongs to a maintenance line: when you publish its GitHub release,"; \
 			echo "    untick 'Set as the latest release', or GitHub shows it above the newer line on main.";; \
@@ -1729,12 +1753,11 @@ stable-branch: check-app
 	dep_tool() { python3 -c "$$dependabot_tool" "$$@"; }; \
 	dep_main() { git show main:.github/dependabot.yml > "$(cache_dir)/dependabot.yml" && dep_tool "$$1" "$$2" "$(cache_dir)/dependabot.yml"; }; \
 	pr_drop() { git branch -D "$$1" >/dev/null 2>&1 && { echo "==> Deleted the local branch $$1;"; echo "    origin keeps it for the pull request. To change the pull request:"; echo "      git switch $$1"; }; }; \
-	$(net_retry); \
 	if [ -n "$(RETIRE)" ]; then \
 		echo "Maintainer target: retires a stable* branch that is no longer maintained."; \
 		echo "It takes the branch off .tx/backport and .github/dependabot.yml on main and,"; \
 		echo "on request, off origin."; \
-		{ net_retry git fetch --quiet --prune origin && net_retry git fetch --quiet --tags origin; } || { echo "ERROR: git fetch from origin failed (network?)" >&2; exit 1; }; \
+		{ $(retry) git fetch --quiet --prune origin && $(retry) git fetch --quiet --tags origin; } || { echo "ERROR: git fetch from origin failed (network?)" >&2; exit 1; }; \
 		echo "Maintenance branches on origin (newest tag):"; \
 		for b in $$(git for-each-ref --format='%(refname:lstrip=3)' 'refs/remotes/origin/stable*'); do \
 			printf '  %-12s %s\n' "$$b" "$$($(git_tags) --list 'v*' --merged "origin/$$b" --sort=-v:refname | head -1)"; \
@@ -1775,7 +1798,7 @@ stable-branch: check-app
 			else \
 				printf 'Delete %s on origin? Its tags and releases stay, and make stable-branch opens it again from %s. [y/N] ' "$$stable" "$$t"; read yn; \
 				if [ "$$yn" = y ] || [ "$$yn" = Y ]; then \
-					net_retry git push origin --delete "$$stable" || exit 1; \
+					$(retry) git push origin --delete "$$stable" || exit 1; \
 					if git rev-parse --verify --quiet "refs/heads/$$stable" >/dev/null; then \
 						if [ -z "$$(git rev-list "$$t..refs/heads/$$stable")" ]; then git branch -D "$$stable" >/dev/null; \
 						else echo "Your local $$stable has commits after $$t and stays: git log $$t..$$stable"; fi; \
@@ -1789,7 +1812,7 @@ stable-branch: check-app
 	fi; \
 	echo "Maintainer target: opens a stable* branch for an older release line, which then"; \
 	echo "gets its own releases through make version, make changelog and make tag."; \
-	{ net_retry git fetch --quiet --prune origin && net_retry git fetch --quiet --tags origin; } || { echo "ERROR: git fetch from origin failed (network?)" >&2; exit 1; }; \
+	{ $(retry) git fetch --quiet --prune origin && $(retry) git fetch --quiet --tags origin; } || { echo "ERROR: git fetch from origin failed (network?)" >&2; exit 1; }; \
 	current=$$($(git_tags) --list 'v*' --merged HEAD --sort=-v:refname | head -1 | sed 's/^v//'); \
 	[ -n "$$current" ] || { echo "No release tag on main yet - there is no older line to maintain." >&2; exit 1; }; \
 	top=$$(printf '%s\n%s\n' "$$current" "$(version)" | $(version_sort) | tail -1); \
@@ -1821,7 +1844,7 @@ stable-branch: check-app
 	branch=$${branch:-stable$$line}; \
 	case "$$branch" in stable?*) ;; *) echo "$$branch does not start with stable: every target recognises a maintenance branch by that prefix." >&2; exit 1;; esac; \
 	git check-ref-format --branch "$$branch" >/dev/null 2>&1 || { echo "Not a valid branch name: $$branch" >&2; exit 1; }; \
-	remote=$$(net_retry git ls-remote --heads origin "$$branch") || { echo "ERROR: could not query origin for $$branch (network?)" >&2; exit 1; }; \
+	remote=$$($(retry) git ls-remote --heads origin "$$branch") || { echo "ERROR: could not query origin for $$branch (network?)" >&2; exit 1; }; \
 	exists=; \
 	if [ -n "$$remote" ]; then \
 		exists=1; \
@@ -1847,7 +1870,7 @@ stable-branch: check-app
 			echo "  git switch -c $$branch $$from_tag && git push -u origin $$branch"; exit 0; \
 		fi; \
 		git switch -c "$$branch" "$$from_tag" || exit 1; \
-		net_retry git push -u origin "$$branch" || exit 1; \
+		$(retry) git push -u origin "$$branch" || exit 1; \
 	fi; \
 	home=$$([ -n "$$exists" ] && echo main || echo "$$branch"); \
 	stable=$$branch; tx=; dep=; reuse_note=; \
@@ -2725,6 +2748,7 @@ cache-clean:
 		*.mk-*) r=$${f#*.mk-}; case " $$mrefs " in *" $$r "*) ;; *) mrefs="$$mrefs $$r" ;; esac ;; \
 		image-sources-*) add ncmake "$$f" "the registry list of ref $${f#image-sources-}" "$$f" $$(etag "$$f") ;; \
 		php-Containerfile) add ncmake "$$f" "the Containerfile of the PHP build image, from ncmake-images" "$$f" $$(etag "$$f") ;; \
+		retry.sh-*) add ncmake "$$f" "the retry of every network call, of ref $${f#retry.sh-}" "$$f" $$(etag "$$f") ;; \
 		lib-*) add ncmake "$$f/" "the analyser libraries of ref $${f#lib-}" "$$f" ;; \
 		*.mjs) add leftover "$$f" "an analyser library where an older ncmake kept it" "$$f" $$(etag "$$f") ;; \
 		npm|corepack|yarn) add ncmake "$$f/" "the download cache of $$f" "$$f" ;; \
@@ -2795,7 +2819,7 @@ image-setup:
 # Fetch the newest ncmake Makefile over this one (the per-machine cache in stub
 # mode, the committed copy otherwise).
 self-update:
-	@curl -fsSL $(curl_retry) "$(ncmake_url)" -o "$(this_ncmake)" && rm -f "$(this_ncmake).etag" && echo "ncmake updated: $(this_ncmake)"
+	@$(retry) curl -fsSL "$(ncmake_url)" -o "$(this_ncmake)" && rm -f "$(this_ncmake).etag" && echo "ncmake updated: $(this_ncmake)"
 
 # Install the skill that tells an AI coding assistant how ncmake works, or bring an
 # existing copy up to date: SKILL.md and the reference files it points to, which the
@@ -2809,15 +2833,15 @@ self-update:
 skill-install:
 	@mkdir -p "$(skill_dir)/references" || exit 1; \
 	tok="$${GITHUB_TOKEN:-$$GH_TOKEN}"; \
-	set -- -fsSL $(curl_retry) -H 'User-Agent: ncmake'; \
+	set -- -fsSL -H 'User-Agent: ncmake'; \
 	test -z "$$tok" || set -- "$$@" -H "Authorization: Bearer $$tok"; \
-	refs=$$(curl "$$@" "https://api.github.com/repos/ernolf/ncmake/contents/skills/ncmake/references?ref=$(ncmake_ref)" \
+	refs=$$($(retry) curl "$$@" "https://api.github.com/repos/ernolf/ncmake/contents/skills/ncmake/references?ref=$(ncmake_ref)" \
 		| python3 -c 'import json,sys; [print(e["name"]) for e in json.load(sys.stdin) if e["name"].endswith(".md")]' 2>/dev/null) \
 		|| { echo "ERROR: could not list the skill reference files (network? ref '$(ncmake_ref)'?)" >&2; exit 1; }; \
 	fresh=1; test -f "$(skill_dir)/SKILL.md" && fresh=0; changed=0; \
 	for p in SKILL.md $$(printf 'references/%s\n' $$refs); do \
 		f="$(skill_dir)/$$p"; \
-		curl -fsSL $(curl_retry) "$(ncmake_raw)/skills/ncmake/$$p" -o "$$f.new" \
+		$(retry) curl -fsSL "$(ncmake_raw)/skills/ncmake/$$p" -o "$$f.new" \
 			|| { rm -f "$$f.new"; echo "ERROR: could not fetch $(ncmake_raw)/skills/ncmake/$$p (network? ref '$(ncmake_ref)'?)" >&2; exit 1; }; \
 		if cmp -s "$$f.new" "$$f"; then rm -f "$$f.new"; else mv "$$f.new" "$$f" && changed=1; fi; \
 	done; \
@@ -2846,14 +2870,14 @@ dev-init:
 	@mkdir -p "$(ncmake_cache)"
 	@echo "==> Fetching ncmake developer modules ($(ncmake_ref))..."
 	@tok="$${GITHUB_TOKEN:-$$GH_TOKEN}"; \
-	set -- -fsSL $(curl_retry) -H 'User-Agent: ncmake'; \
+	set -- -fsSL -H 'User-Agent: ncmake'; \
 	test -z "$$tok" || set -- "$$@" -H "Authorization: Bearer $$tok"; \
-	names=$$(curl "$$@" "https://api.github.com/repos/ernolf/ncmake/contents/mk?ref=$(ncmake_ref)" \
+	names=$$($(retry) curl "$$@" "https://api.github.com/repos/ernolf/ncmake/contents/mk?ref=$(ncmake_ref)" \
 		| python3 -c 'import json,sys; [print(e["name"]) for e in json.load(sys.stdin) if e["name"].endswith(".mk")]' 2>/dev/null) \
 		|| { echo "ERROR: could not list the ncmake modules (network? ref '$(ncmake_ref)'?)" >&2; exit 1; }; \
 	test -n "$$names" || { echo "(no modules published for $(ncmake_ref))"; exit 0; }; \
 	for m in $$names; do \
-		curl -fsSL $(curl_retry) "$(ncmake_raw)/mk/$$m" -o "$(ncmake_cache)/$$m-$(ncmake_ref)" \
+		$(retry) curl -fsSL "$(ncmake_raw)/mk/$$m" -o "$(ncmake_cache)/$$m-$(ncmake_ref)" \
 			|| { echo "ERROR: could not fetch module $$m" >&2; exit 1; }; \
 		echo "  module: $$m"; \
 	done; \
@@ -3346,11 +3370,11 @@ make cache-clean [ALL=1] [DRY=1]
 
 Lists what the per-machine ncmake cache holds ($(ncmake_cache)),
 numbered, with the size, the last change and the status of each entry:
-  ncmake    the core, the developer modules, the analyser libraries and the
-            registry list of a ref, a Node.js line, the release index of
-            nodejs.org, the download caches npm/, corepack/ and yarn/, a tool
-            the lint module, secrets-audit or php-audit fetched into tools/,
-            last-run
+  ncmake    the core, the developer modules, the analyser libraries, the
+            retry script and the registry list of a ref, a Node.js line, the
+            release index of nodejs.org, the download caches npm/, corepack/
+            and yarn/, a tool the lint module, secrets-audit or php-audit
+            fetched into tools/, last-run
   leftover  what an interrupted download left, or a file where an older
             ncmake kept it
   in use    mounted by a running ncmake container; last-run while one runs

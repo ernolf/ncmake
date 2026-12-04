@@ -61,12 +61,8 @@ l10n_ignored = $(if $(js_ignored),js/) $(if $(vendor_ignored),vendor/)
 define l10n_tool
 import os
 import re
-import socket
 import subprocess
 import sys
-import time
-import urllib.error
-import urllib.request
 import xml.etree.ElementTree as ET
 
 # The trees whose strings the extraction must not see: compiled bundles carry
@@ -211,22 +207,11 @@ def check(root):
 def default_branches():
     fallback = os.environ.get('l10n_branches_fallback', '').split()
     url = os.environ.get('l10n_sync_script', '')
-    script = ''
-    # The same transient errors and pause as fetch() of the workflow manager.
-    for attempt in range(4):
-        try:
-            with urllib.request.urlopen(url, timeout=15) as response:
-                script = response.read().decode('utf-8')
-            break
-        except urllib.error.HTTPError as e:
-            if e.code not in (408, 429, 500, 502, 503, 504) or attempt == 3:
-                break
-        except (urllib.error.URLError, socket.timeout) as e:
-            if not isinstance(getattr(e, 'reason', e), socket.timeout) or attempt == 3:
-                break
-        except Exception:
-            break
-        time.sleep(10)
+    # Through the retry of the core, which gives up at once offline: the fallback
+    # stands in for the list then.
+    retry = os.environ.get('ncmake_retry_sh', '')
+    run = subprocess.run((['sh', retry, '--fail-offline'] if retry else []) + ['curl', '-fsL', '--connect-timeout', '15', '--speed-time', '15', '--speed-limit', '1', url], stdout=subprocess.PIPE, text=True, encoding='utf-8')
+    script = run.stdout if run.returncode == 0 else ''
     found = re.search(r"^versions='([^']*)'", script, re.M)
     if found:
         return found.group(1).split()
@@ -342,7 +327,7 @@ sys.exit(1 if findings else 0)
 endef
 export l10n_tool
 
-l10n_run = mkdir -p "$(cache_dir)" && printf '%s\n' "$$l10n_tool" > "$(cache_dir)/ncmake_l10n.py" && l10n_ignored='$(l10n_ignored)' l10n_sync_script='$(l10n_sync_script)' l10n_branches_fallback='$(l10n_branches_fallback)' python3 "$(cache_dir)/ncmake_l10n.py"
+l10n_run = mkdir -p "$(cache_dir)" && printf '%s\n' "$$l10n_tool" > "$(cache_dir)/ncmake_l10n.py" && ncmake_retry_sh='$(ncmake_retry_sh)' l10n_ignored='$(l10n_ignored)' l10n_sync_script='$(l10n_sync_script)' l10n_branches_fallback='$(l10n_branches_fallback)' python3 "$(cache_dir)/ncmake_l10n.py"
 
 # The source validation, as validateSyncSetup.sh runs it, from inside the app
 # copy: the translation tool finds the app by the l10n/ directory below the
@@ -416,7 +401,7 @@ l10n-init: check-app
 # checked before the exit status reports any of them.
 l10n-check: check-app
 	@$(if $(filter bare none,$(RUNTIME)),$(call l10n_no_runtime,l10n-check)) \
-	$(net_retry); net_retry git fetch --quiet --prune origin || { echo "ERROR: git fetch origin failed." >&2; exit 1; }; \
+	$(retry) git fetch --quiet --prune origin || { echo "ERROR: git fetch origin failed." >&2; exit 1; }; \
 	rc=0; rm -rf "$(l10n_check_dir)"; \
 	$(l10n_run) branches "$(cache_dir)/l10n_branches" || rc=1; \
 	for b in $$(cat "$(cache_dir)/l10n_branches"); do \

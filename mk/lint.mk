@@ -47,7 +47,7 @@ lint_bin_fetch = sh -c ' \
 	if [ ! -x "$$dir/$$name" ]; then \
 		mkdir -p "$(lint_tools_dir)" && t=$$(mktemp -d "$(lint_tools_dir)/.fetch.XXXXXX") || exit 1; \
 		echo "==> Fetching $$name $$ver for linux-$$arch from GitHub" >&2; \
-		if curl -fsSL $(curl_retry) "$$url" -o "$$t/$$asset" && echo "$$sum  $$t/$$asset" | sha256sum -c - >/dev/null \
+		if $(retry) curl -fsSL "$$url" -o "$$t/$$asset" && echo "$$sum  $$t/$$asset" | sha256sum -c - >/dev/null \
 			&& mkdir "$$t/x" "$$t/bin" \
 			&& if [ -n "$$member" ]; then tar -xf "$$t/$$asset" -C "$$t/x" --no-same-owner "$$member" && mv "$$t/x/$$member" "$$t/bin/$$name"; \
 				else mv "$$t/$$asset" "$$t/bin/$$name"; fi \
@@ -74,7 +74,7 @@ lint_py_fetch = sh -c ' \
 		echo "==> Fetching $$name $$ver from PyPI" >&2; ok=1; mkdir "$$t/x" "$$t/py"; \
 		while [ $$\# -ge 3 ]; do \
 			f=$${1\#\#*/}; \
-			curl -fsSL $(curl_retry) "https://files.pythonhosted.org/packages/source/$$1" -o "$$t/$$f" && echo "$$2  $$t/$$f" | sha256sum -c - >/dev/null \
+			$(retry) curl -fsSL "https://files.pythonhosted.org/packages/source/$$1" -o "$$t/$$f" && echo "$$2  $$t/$$f" | sha256sum -c - >/dev/null \
 				&& tar -xzf "$$t/$$f" -C "$$t/x" --no-same-owner "$$3" && mv "$$t/x/$$3" "$$t/py/" || { ok=; break; }; \
 			shift 3; \
 		done; \
