@@ -1176,7 +1176,8 @@ spread of the rounds; times and memory are shown, and no finding rests on them.
   [!] a request that is not the app's answers otherwise with the app
   [!] the app runs the same query with the same parameters twice in one
       request, or the same query with 5 or more different parameters
-  [!] a request has more queries than with the previous release
+  [!] a request has more queries than with the previous release; a route only
+      one of the two releases has, by occ router:match, is not compared
   [!] a request fails worse than with the previous release: with an error
       where there was none, or with a server error where there was a client
       error
@@ -1193,7 +1194,8 @@ spread of the rounds; times and memory are shown, and no finding rests on them.
 Neither container publishes a port, and both are removed after the run. What
 each run left stays in build/profile/<tag>: per phase and round the queries
 with their parameters and backtrace frame, the cache operations, and the
-status curl received for each request, also one without a profile.
+status curl received for each request, also one without a profile, and per
+phase the route occ router:match finds for each request.
 
 Examples:
   make build && make profile        the highest declared major

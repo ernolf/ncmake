@@ -19,11 +19,12 @@
 #             the recipe put one there; also its own requests
 #   app       with build/stage/<app id>, upgraded from the previous release
 #             where there is one; also its own requests
-# Each phase warms up with two rounds of the set that are not recorded, then
-# records <rounds> rounds, one export of the profiler per round, which
-# lib/profile.php reduces to <output directory>/<phase>/<round>.json. It
-# judges nothing itself and ends with 0 whenever it got as far as writing
-# those files.
+# Each phase first asks the router of the server which route each request of
+# the set reaches, <output directory>/<phase>/routes, then warms up with two
+# rounds of the set that are not recorded, then records <rounds> rounds, one
+# export of the profiler per round, which lib/profile.php reduces to
+# <output directory>/<phase>/<round>.json. It judges nothing itself and ends
+# with 0 whenever it got as far as writing those files.
 
 set -u
 
@@ -40,6 +41,8 @@ many=ncmake-profile-many
 files=200
 # The status file of the round being counted, empty outside one.
 statuses=
+# The route file of the phase while its routes are asked, empty otherwise.
+routes=
 
 occ() { runuser -u www-data -- php "$web/occ" "$@"; }
 
@@ -78,14 +81,29 @@ fresh() {
 	serve
 }
 
+# route <verb> <path>: the name of the route the router of the server matches
+# the request to, nothing where it matches none. The profile of a request
+# cannot tell: the server answers a path without a route with its 404 page,
+# which is a route of core. own() calls it in the loop that reads the plan from
+# stdin, so occ gets none.
+route() {
+	occ router:match --output=json --method="$1" "${2%%\?*}" </dev/null 2>/dev/null |
+		php -r 'foreach (file("php://stdin") as $l) { $r = json_decode($l, true)[0]["route"] ?? null; if (is_string($r)) { echo $r; } }'
+}
+
 # call <verb> <as> <path> [curl option ...]: one request, its status on stdout.
 # The OCS header is what a client that is no browser sends; with it the server
-# asks for no CSRF token.
+# asks for no CSRF token. While the routes of a phase are asked, it sends
+# nothing and records the route of the request instead.
 call() {
 	verb=$1
 	as=$2
 	path=$3
 	shift 3
+	if [ -n "$routes" ]; then
+		printf '%s\t%s\t%s\n' "$verb" "$path" "$(route "$verb" "$path")" >>"$routes"
+		return
+	fi
 	case $as in
 		admin) set -- -u "$admin" "$@" ;;
 		user) set -- -u "$user" "$@" ;;
@@ -116,11 +134,16 @@ own() {
 	done <"$dir/plan"
 }
 
-# measure <phase> <set ...>: two rounds to warm up, then the rounds that count.
+# measure <phase> <set ...>: the route of each request, two rounds to warm up,
+# then the rounds that count.
 measure() {
 	phase=$1
 	shift
 	mkdir -p "$out/$phase"
+	routes=$out/$phase/routes
+	: >"$routes"
+	for set; do "$set"; done
+	routes=
 	for set; do "$set"; done
 	for set; do "$set"; done
 	r=1
