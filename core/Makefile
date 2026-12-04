@@ -2801,7 +2801,7 @@ cache-clean:
 		case "$$st" in foreign|"in use") echo "stays    $$name: $$st"; continue ;; esac; \
 		if rm -rf $$paths; then echo "removed  $$name"; freed=$$((freed + size)); else echo "stays    $$name: could not be removed"; fi; \
 	done <"$$list"; \
-	rmdir node 2>/dev/null; cd / && rmdir "$$dir" 2>/dev/null && echo "removed  $$dir, empty now"; \
+	rmdir node tools 2>/dev/null; cd / && rmdir "$$dir" 2>/dev/null && echo "removed  $$dir, empty now"; \
 	echo "Freed: $$(human "$$freed")"
 
 # The Containerfile of the PHP floor image, from which the ncmake-images repository
