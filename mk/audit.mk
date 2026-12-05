@@ -1072,7 +1072,8 @@ a newer release of an app the server ships asks for it, and then:
   as the admin where the route declares neither NoAdminRequired nor
   PublicPage; a route parameter is filled from the defaults of the route or
   from runtime_params in ncmake.mk ("<name>=<value> ..."), and a route with
-  a parameter left over is not requested
+  a parameter left over is not requested; occ router:match names the route
+  the server matches each request to, from Nextcloud 31 on
   every command of the app runs with --help, every background job in the
   namespace of the app once with occ background-job:execute --force-execute
   occ setupchecks, the settings pages of the app as the admin, the
@@ -1108,6 +1109,12 @@ a newer release of an app the server ships asks for it, and then:
   [i] the app needs an app the server does not have: the one fetched for it,
       or why there is none, with what its lack causes
   [i] routes not requested for want of a parameter value
+  [i] a request does not reach its route: the server matches it to another
+      route, or to none and answers 404 or 405 itself; no finding of the
+      route counts its status
+  [i] occ router:list or occ router:match does not answer, as before
+      Nextcloud 31: whether each route is registered, or which route each
+      request reached, is not known
   [i] the app registers a capability, and no new key appears
   [i] the app names only databases the server images do not offer
 
@@ -1117,7 +1124,8 @@ maintainer sees it here in full.
 
 The container publishes no port and is removed after the run. What each run
 left stays in build/runtime-audit/<tag>: the steps with their status, the
-output of occ, and nextcloud.log.
+route occ router:match finds for each request, the output of occ, and
+nextcloud.log.
 
 Examples:
   make build && make runtime-audit      the lowest and the highest major
@@ -1189,6 +1197,9 @@ spread of the rounds; times and memory are shown, and no finding rests on them.
   [i] the app adds cache operations to a request that is not its own
   [i] no previous release, or it does not enable on this server
   [i] routes not measured: no GET, or a parameter without a value
+  [i] occ router:match finds another route for a request of the app than
+      the one it was sent for, or none: its figures are those of that route,
+      or of the 404 or 405 of the server; "Requests of the app" says which
   [i] a request reached its lowest query count in one round only
 
 Neither container publishes a port, and both are removed after the run. What

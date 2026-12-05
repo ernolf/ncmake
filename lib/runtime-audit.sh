@@ -70,6 +70,16 @@ request() {
 	record "$kind" "$name" "$code"
 }
 
+# route <verb> <path>: the name of the route the router of the server matches
+# the request to, nothing where it matches none, and ? where occ router:match
+# gives no answer, as before Nextcloud 31. A path without a route gets the 404
+# page of core and a verb the path does not take 405, and no code of the app
+# runs. The loop that reads the plan from stdin calls it, so occ gets none.
+route() {
+	occ router:match --output=json --method="$1" "${2%%\?*}" </dev/null 2>/dev/null |
+		php -r '$o = stream_get_contents(STDIN); foreach (explode("\n", $o) as $l) { $r = json_decode($l, true)[0]["route"] ?? null; if (is_string($r)) { echo $r; exit; } } if (!preg_match("/Path not matched|Method not allowed on this path/", $o)) { echo "?"; }'
+}
+
 # The names of the occ commands, the background jobs as "<id> <class>" and the
 # settings forms as "<admin|personal> <section> <class>", each sorted, so comm
 # names what the app added.
@@ -156,9 +166,16 @@ if occ status --output=json 2>/dev/null | grep -q '"needsDbUpgrade":true'; then
 	fi
 fi
 
-# The routes the router of the server has for the app.
+# The routes the router of the server has for the app, and the route it matches
+# the request of each route of the plan to. The plan has each route once
+# without credentials, and the credentials do not change the match.
 occ router:list --output=json "$app" >"$out/routes.json" 2>"$out/routes.err"
 echo $? >"$out/routes.rc"
+: >"$out/routes.matched"
+while IFS=$tab read -r name verb as path; do
+	[ "$as" = anon ] || continue
+	printf '%s\t%s\n' "$name" "$(route "$verb" "$path")" >>"$out/routes.matched"
+done <"$dir/plan"
 
 commands >"$out/commands.after"
 comm -13 "$out/commands.before" "$out/commands.after" | while read -r name; do
