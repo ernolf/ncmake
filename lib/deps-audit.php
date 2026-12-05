@@ -9,17 +9,22 @@
 //   audit       composer audit --locked --no-dev over composer.lock: the
 //               advisories and the abandoned packages of what ships
 //   rc, error   its exit code, and what it printed when it did not answer
+//   dev         composer audit --locked over every package, with its exit code
+//               and error: the advisories of the packages of require-dev, which
+//               build and test the app and do not ship
 //   fixes       per package with an advisory: its released versions, the first
 //               one above the locked version that each advisory spares and the
 //               first one all of them spare, and composer why-not for that one,
-//               so the analyser can tell whether composer.json allows it
+//               so the analyser can tell whether composer.json allows it; when
+//               it does not, the newest of the first ones that composer allows
 // Composer decides everything that depends on the constraints; this only picks
 // the version to ask about. Plugins stay off: a plugin of the app would run code
 // of a package the audit is about.
 //
 // With DEPS_AUDIT_NO_ADVISORIES=1 (make deps-audit NO_ADVISORIES=1) only the
-// abandoned packages are kept, and the bit of the exit code that says an advisory
-// was found is cleared, so build/deps-audit holds nothing about a vulnerability.
+// abandoned packages are kept, the bit of the exit code that says an advisory
+// was found is cleared and the dev packages are not audited, so build/deps-audit
+// holds nothing about a vulnerability.
 
 $composer = getenv('DEPS_AUDIT_COMPOSER') ?: 'composer';
 $advisories = getenv('DEPS_AUDIT_NO_ADVISORIES') !== '1';
@@ -89,34 +94,16 @@ function stable(string $v): bool
 	return (bool) preg_match('/^v?\d+(\.\d+){0,3}$/', $v);
 }
 
-$audit = run(['audit', '--locked', '--no-dev', '--format=json', '--abandoned=report']);
-$json = json_decode($audit['out'], true);
-if (!$advisories && is_array($json)) {
-	$json = ['abandoned' => $json['abandoned'] ?? []];
-	$audit['rc'] &= ~1;
-}
-$result = [
-	'rc' => $audit['rc'],
-	'audit' => is_array($json) ? $json : null,
-	'error' => is_array($json) ? null : trim($audit['err'] . "\n" . $audit['out']),
-	'fixes' => [],
-];
-
-$locked = [];
-foreach (json_decode((string) @file_get_contents('composer.lock'), true)['packages'] ?? [] as $p) {
-	$locked[$p['name']] = $p['version'];
-}
-
-foreach ($result['audit']['advisories'] ?? [] as $name => $advisories) {
-	if (!isset($locked[$name])) {
-		continue;
-	}
+// The released versions of a package with advisories, the first fixed release of
+// each advisory and of all of them, and composer why-not for the latter.
+function fixOf(string $name, string $locked, array $list): array
+{
 	$show = run(['show', '--all', '--format=json', $name]);
 	$versions = array_values(array_filter(json_decode($show['out'], true)['versions'] ?? [], 'stable'));
 	usort($versions, fn($a, $b) => version_compare(norm($a), norm($b)));
-	$above = array_values(array_filter($versions, fn($v) => version_compare(norm($v), norm($locked[$name]), '>')));
+	$above = array_values(array_filter($versions, fn($v) => version_compare(norm($v), norm($locked), '>')));
 	$fix = ['versions' => $show['rc'] === 0 ? $versions : null, 'first' => [], 'all' => null, 'whyNot' => null];
-	foreach ($advisories as $a) {
+	foreach ($list as $a) {
 		$fix['first'][$a['advisoryId']] = null;
 		foreach ($above as $v) {
 			if (!affected($v, $a['affectedVersions'] ?? '*')) {
@@ -127,7 +114,7 @@ foreach ($result['audit']['advisories'] ?? [] as $name => $advisories) {
 	}
 	foreach ($above as $v) {
 		$hit = false;
-		foreach ($advisories as $a) {
+		foreach ($list as $a) {
 			$hit = $hit || affected($v, $a['affectedVersions'] ?? '*');
 		}
 		if (!$hit) {
@@ -139,7 +126,69 @@ foreach ($result['audit']['advisories'] ?? [] as $name => $advisories) {
 		$why = run(['why-not', '--locked', $name, ltrim($fix['all'], 'vV')]);
 		$fix['whyNot'] = ['rc' => $why['rc'], 'lines' => preg_split('/\R/', trim($why['out']))];
 	}
-	$result['fixes'][$name] = $fix;
+	// When the constraints keep the update from that release, the newest first
+	// fixed release of a single advisory they allow still fixes some of them, and
+	// composer update reaches it.
+	$fix['step'] = null;
+	$fix['stepFixes'] = 0;
+	if ($fix['whyNot'] !== null && $fix['whyNot']['rc'] !== 0) {
+		$firsts = array_values(array_unique(array_filter($fix['first'], fn($v) => $v !== null && $v !== $fix['all'])));
+		usort($firsts, fn($a, $b) => version_compare(norm($b), norm($a)));
+		foreach ($firsts as $v) {
+			if (run(['why-not', '--locked', $name, ltrim($v, 'vV')])['rc'] === 0) {
+				$fix['step'] = $v;
+				$fix['stepFixes'] = count(array_filter($list, fn($a) => !affected($v, $a['affectedVersions'] ?? '*')));
+				break;
+			}
+		}
+	}
+	return $fix;
+}
+
+$audit = run(['audit', '--locked', '--no-dev', '--format=json', '--abandoned=report']);
+$json = json_decode($audit['out'], true);
+if (!$advisories && is_array($json)) {
+	$json = ['abandoned' => $json['abandoned'] ?? []];
+	$audit['rc'] &= ~1;
+}
+$result = [
+	'rc' => $audit['rc'],
+	'audit' => is_array($json) ? $json : null,
+	'error' => is_array($json) ? null : trim($audit['err'] . "\n" . $audit['out']),
+	'dev' => null,
+	'fixes' => [],
+];
+
+$lock = json_decode((string) @file_get_contents('composer.lock'), true);
+$locked = [];
+foreach ($lock['packages'] ?? [] as $p) {
+	$locked[$p['name']] = $p['version'];
+}
+$lockedDev = [];
+foreach ($lock['packages-dev'] ?? [] as $p) {
+	$lockedDev[$p['name']] = $p['version'];
+}
+
+// An audit without --no-dev reports the packages of require-dev as well; those
+// are the ones composer.lock lists under packages-dev. The abandoned ones stay
+// out, since a dev tool that is abandoned concerns no release.
+if ($advisories && $lockedDev) {
+	$all = run(['audit', '--locked', '--format=json', '--abandoned=ignore']);
+	$allJson = json_decode($all['out'], true);
+	$result['dev'] = [
+		'rc' => $all['rc'],
+		'advisories' => is_array($allJson) ? array_intersect_key($allJson['advisories'] ?? [], $lockedDev) : null,
+		'error' => is_array($allJson) ? null : trim($all['err'] . "\n" . $all['out']),
+	];
+}
+
+foreach ($result['audit']['advisories'] ?? [] as $name => $list) {
+	if (isset($locked[$name])) {
+		$result['fixes'][$name] = fixOf($name, $locked[$name], $list);
+	}
+}
+foreach ($result['dev']['advisories'] ?? [] as $name => $list) {
+	$result['fixes'][$name] = fixOf($name, $lockedDev[$name], $list);
 }
 
 echo json_encode($result, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES), "\n";

@@ -74,13 +74,15 @@
 # ships has a published vulnerability: composer audit over composer.lock in the
 # build image of the PHP floor, and the audit of npm, pnpm or yarn over the npm
 # lock file on the Node the app declares, dev dependencies left out on both
-# sides. For each vulnerable package it names the release that fixes it and
-# whether the declared constraints let an update reach that release. The same
-# packages are held against the licence in appinfo/info.xml, by the licence
-# table lib/licences.json. It reads the advisories from the network, writes its
-# report to build/reports and exits 0 with findings: the gates are workflows of
-# ernolf/ncmake-workflows. FIX=1 runs the update each finding names, where the
-# declared constraints allow the fix, and audits again.
+# sides. A second audit of each lock file takes them in, and what it finds
+# beyond the first is reported as not shipping. For each vulnerable package it
+# names the release that fixes it and whether the declared constraints let an
+# update reach that release. The same packages are held against the licence in
+# appinfo/info.xml, by the licence table lib/licences.json. It reads the
+# advisories from the network, writes its report to build/reports and exits 0
+# with findings: the gates are workflows of ernolf/ncmake-workflows. FIX=1 runs
+# the update each finding names, where the declared constraints allow the fix or
+# a part of it, and audits again.
 #
 # php-audit asks what the PHP source of the app has and whether the server can
 # load and run it the way the developer manual describes. lib/php-audit.php
@@ -1360,15 +1362,23 @@ The JSON names the packages they name, and ARGS=--bundle=<file> reads them
 from the JSON of an earlier run of the same release in place of the build
 output, so an audit with today's advisories needs no build. <file> has to lie
 in the checkout, the only directory the analyser sees.
-composer is not affected: vendor/ ships whole. [i] marks an
-abandoned package with its suggested replacement, an advisory source that did
-not answer, in which case nothing of that lock file was checked, and a
+composer is not affected: vendor/ ships whole.
+A second audit of each lock file takes in the dev dependencies as well:
+  composer audit --locked, npm audit, pnpm audit, yarn npm audit --recursive,
+  or for Yarn 1 yarn audit
+A vulnerable package it finds beyond the first builds or tests the app and
+does not ship; it is reported with the same advisories and fix as
+  [i] vulnerable-dependency-dev  a dev dependency, not in a release
+[i] marks an abandoned package with its suggested replacement, an advisory
+source that did not answer, in which case nothing of that lock file was
+checked, or of its dev dependencies when only the second audit failed, and a
 dependency without a lock file to audit. Every vulnerability finding carries
 "security": true in the JSON.
 
 NO_ADVISORIES=1 (or ARGS=--no-advisories) leaves the vulnerabilities out, for
 a run whose output is public: no npm audit runs, composer audit keeps only the
-abandoned packages, and the report and the JSON say nothing about an advisory.
+abandoned packages of what ships, the dev dependencies are not audited, and the
+report and the JSON say nothing about an advisory.
 In its place is the same [i] advisories-unchecked for every app, and the JSON
 has "advisories": false.
 
@@ -1411,16 +1421,21 @@ and the report is printed as without it. The file can lie outside the app; it is
 replaced once the run is complete, and a run that stops on an error writes none.
 
 FIX=1 writes the lock files: for every vulnerable package whose fixed release
-the declared constraints do not exclude, vulnerable-dependency and
-vulnerable-dependency-not-bundled, it runs the update the finding names, one
-per package manager over all its packages, and then audits again; only the
-second report is printed. A vulnerable-dependency-pinned stays, since only a
-wider constraint in package.json or composer.json lets its fix in.
+the declared constraints do not exclude, vulnerable-dependency,
+vulnerable-dependency-not-bundled and vulnerable-dependency-dev, it runs the
+update the finding names, one per package manager over all its packages, and
+then audits again; only the second report is printed. A
+vulnerable-dependency-pinned stays, and so does a dev dependency whose fix a
+constraint excludes, since only a wider constraint in package.json or
+composer.json lets its fix in. When a release the constraints allow fixes some
+of its advisories, the finding names it and FIX=1 updates to it all the same.
 build/reports/deps-audit-fix.txt lists what the updates aimed at, one package
-per line: manager, package, locked version, fixed version. The updates run as
-make npm and make composer run them, composer with PHP=min; an update that
-fails stops the run. FIX=1 does not go together with NO_ADVISORIES=1. The
-deps-updater workflow of ernolf/ncmake-workflows runs it every day on the
+per line: manager, package, locked version, and the release that fixes every
+advisory or, where a constraint excludes it, the one that fixes some of them
+within the constraints. The updates run as make npm and make composer run
+them, composer with PHP=min; an update that fails stops the run. FIX=1 does
+not go together with NO_ADVISORIES=1. The deps-updater workflow of
+ernolf/ncmake-workflows runs it every day on the default branch and the
 stable* branches and opens a pull request with the result.
   make deps-audit FIX=1                 update what a fix is allowed for
 
