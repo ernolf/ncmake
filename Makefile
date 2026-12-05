@@ -6,9 +6,10 @@
 # block, version/changelog/tag - those all assume an app with an info.xml). It
 # manages its own CI workflows through the very workflow module it ships,
 # installs the GitHub CLI through the gh module, and runs the same REUSE lint the
-# apps use. Everything below is just the handful of core values the workflow
-# module reads, reproduced so this file stays standalone and pulls in nothing
-# else. Consuming apps use the full core Makefile via the bootstrap stub instead.
+# apps use. It reproduces the handful of core values the workflow module reads
+# and takes the retry and the branch flow of COMMIT=1/PR=1 from core/Makefile of
+# this checkout. Consuming apps use the full core Makefile via the bootstrap stub
+# instead.
 
 # == Config ==
 # The values mk/workflows.mk reads from the core Makefile.
@@ -18,6 +19,17 @@ gh_slug    = $(shell git remote get-url origin 2>/dev/null | sed -E 's#^git@gith
 cache_dir  = $(CURDIR)/build/cache
 # The data of this checkout, read as the core reads its fetched copy.
 ncmake_data = $(shell python3 -c 'import functools,json,sys; v=functools.reduce(lambda v,k: v.get(k) if isinstance(v,dict) else None, sys.argv[2:], json.load(open(sys.argv[1], encoding="utf-8"))["values"]); print(" ".join(map(str,v)) if isinstance(v,list) else "" if v is None or isinstance(v,dict) else v)' "$(CURDIR)/data/$(1).json" $(2) 2>/dev/null)
+
+# == Retry and branch flow ==
+# mk/workflows.mk runs its downloads through the retry of the core and COMMIT=1/
+# PR=1 through its branch flow. Both are read from core/Makefile of this checkout
+# by name on every run, as a copy would fall behind. When the core renames one,
+# every target here stops at once, make data-check of the smoke workflow too,
+# instead of only COMMIT=1/PR=1 when someone runs it.
+core_flow = $(cache_dir)/core-flow.mk
+$(shell mkdir -p "$(cache_dir)" && sed -n -E -e '/^(NCMAKE_TTL_MIN|ncmake_cache|RETRY_MAX|RETRY_PAUSE|ncmake_retry_path|ncmake_curl_fn|ncmake_fetch_fn|ncmake_retry_sh|retry_fn|net_create|COMMIT|PR|BODY) *[:?]?=/p' -e '/^export (RETRY_MAX RETRY_PAUSE|branch_flow)$$/p' -e '/^define branch_flow$$/,/^endef$$/p' "$(CURDIR)/core/Makefile" > "$(core_flow)")
+include $(core_flow)
+$(foreach v,ncmake_retry_sh retry_fn net_create branch_flow,$(if $(value $(v)),,$(error core/Makefile defines no $(v) for this Makefile to read)))
 
 # == Container runtime (for 'make reuse') ==
 # reuse runs in the official fsfe/reuse container, so the host needs no reuse
