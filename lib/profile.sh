@@ -82,13 +82,14 @@ fresh() {
 }
 
 # route <verb> <path>: the name of the route the router of the server matches
-# the request to, nothing where it matches none. The profile of a request
-# cannot tell: the server answers a path without a route with its 404 page,
-# which is a route of core. own() calls it in the loop that reads the plan from
-# stdin, so occ gets none.
+# the request to, nothing where it matches none, and ? where occ router:match
+# gives no answer, as before Nextcloud 31. The profile of a request cannot
+# tell: the server answers a path without a route with its 404 page, which is
+# a route of core. own() calls it in the loop that reads the plan from stdin,
+# so occ gets none.
 route() {
 	occ router:match --output=json --method="$1" "${2%%\?*}" </dev/null 2>/dev/null |
-		php -r 'foreach (file("php://stdin") as $l) { $r = json_decode($l, true)[0]["route"] ?? null; if (is_string($r)) { echo $r; } }'
+		php -r '$o = stream_get_contents(STDIN); foreach (explode("\n", $o) as $l) { $r = json_decode($l, true)[0]["route"] ?? null; if (is_string($r)) { echo $r; exit; } } if (!preg_match("/Path not matched|Method not allowed on this path/", $o)) { echo "?"; }'
 }
 
 # call <verb> <as> <path> [curl option ...]: one request, its status on stdout.
