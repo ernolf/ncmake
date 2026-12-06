@@ -268,7 +268,7 @@ lint_targets = lint-actions lint-actions-security lint-containerfiles lint-markd
 lint_plain   = $(filter-out lint-actions-security,$(lint_targets))
 ncmake_libs += $(foreach t,$(filter $(lint_plain),$(MAKECMDGOALS)),$(t).mjs $(lint_libs) $(lint_data_$(t)))
 
-.PHONY: lint $(lint_targets)
+.PHONY: lint lint-applicable $(lint_targets)
 
 # The banner every target prints first.
 lint_banner = echo "==> $(1)$(if $(strip $(ARGS)), $(ARGS)) ($(2), RUNTIME=$(RUNTIME))" >&2
@@ -345,6 +345,17 @@ lint-actions-security:
 	@echo "==> lint-actions-security$(if $(strip $(ARGS)), $(ARGS)) (zizmor $(zizmor_version), RUNTIME=$(RUNTIME))" >&2
 	@zdir=$$($(lint_bin_fetch) $(lint_zizmor)) || exit 1; \
 	$(security_sarif_mkdir)$(security_run) '$(call ncmake_lib_guard,lint-actions-security) LINT_ACTIONS_SECURITY_CMDLINE="$(security_cmdline)" node $(ncmake_lib_path)/lint-actions-security.mjs $(ARGS) $(ncmake_json_arg) $(security_sarif_arg)'
+
+# Every analyser lists its files with --files, all of them in one container and
+# none with its tool, so the answer costs no download; make workflows-update reads
+# it to add the lint workflows a repository lacks.
+lint_applicable_libs = $(foreach t,$(lint_plain),$(t).mjs $(lint_data_$(t))) $(lint_libs) $(security_libs)
+ncmake_libs += $(if $(filter lint-applicable,$(MAKECMDGOALS)),$(lint_applicable_libs))
+
+lint-applicable:
+	@$(lint_core)
+	@$(call ncmake_lib_need,$(sort $(lint_applicable_libs)))
+	@$(call lint_run,) '$(call ncmake_lib_guard,$@) for t in $(lint_targets); do f=$$(node $(ncmake_lib_path)/$$t.mjs --files) || exit 1; [ -z "$$f" ] || echo "$$t"; done'
 
 # Each target runs in a make of its own, so one that fails does not keep the next
 # from running, and each fetches what its own goal needs. The sub-make reads the
@@ -623,10 +634,23 @@ failed target does not stop the next one, and make lint fails when one failed.
 ARGS, JSON= and SARIF= belong to a single target; make lint refuses them.
 endef
 
+define help_lint-applicable
+make lint-applicable
+
+Prints the lint targets that would find a tracked file to check, one per line,
+out of $(lint_targets). Each analyser collects its files as it does for its
+check, and no linter runs or is fetched.
+
+Every target has a workflow of the same name in ncmake-workflows, and make
+workflows-update installs the ones this prints that the repository lacks, see
+make help-workflows-update. ARGS=--files to one target lists its files.
+endef
+
 help::
 	@echo ""
 	@echo "$(ch)Lint (developer module):$(c0)"
 	@echo "  $(ct)lint$(c0)                 Every lint target below, as the lint workflows run them"
+	@echo "  $(ct)lint-applicable$(c0)      The lint targets that would find a file to check"
 	@echo "  $(ct)lint-actions$(c0)         actionlint over the workflows: are they valid"
 	@echo "  $(ct)lint-actions-security$(c0) zizmor over the workflows: how they can be attacked"
 	@echo "    $(cd)optional $(cv)SARIF=<file>$(cd), see $(cv)make help-lint-actions-security$(c0)"

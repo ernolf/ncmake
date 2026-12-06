@@ -87,6 +87,7 @@ Follow these before proposing any command. They are the mistakes that cost the m
 | Whether a workflow of the repository can be attacked | `make lint-actions-security` |
 | What the lint workflow of one tool would find | `make lint-shell`, `make lint-yaml`, `make lint-markdown`, ... (see `references/lint.md`) |
 | Every lint the lint workflows run | `make lint` |
+| Which lint workflows would find a file to check here | `make lint-applicable` |
 | Install the PHP dev tools (psalm, cs) | `make composer ARGS=install` |
 | Static analysis | `make psalm` (or `make psalm ARGS="--show-info=true"`) |
 | Coding style | `make cs` (on the PHP floor), `make cs FIX=1` to fix |
