@@ -428,6 +428,25 @@ deps_fix_cmd  = case $$m in \
 	yarn) $(node_run) '$(node_cd)$(node_pm_setup)yarn upgrade '"$$names" ;; \
 	yarn-berry) $(node_run) '$(node_cd)$(node_pm_setup)yarn up -R '"$$names" ;; \
 	esac
+# COMMIT=1 / PR=1 with FIX=1 run the rounds in a make of their own between
+# flow_branch_start and flow_branch_finish, so the branch exists before the
+# first update and the commit follows the last. Only the tracked manifests and
+# lock files are staged, those of a committed vendor/ left out since composer
+# update rewrites them, and an uncommitted change in one of them stops the run
+# before the branch, since the commit would carry it along.
+deps_fix_flow      = $(if $(FIX),$(if $(filter 1,$(COMMIT) $(PR)),1))
+deps_fix_manifests = git ls-files | grep -E '(^|/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|composer\.json|composer\.lock)$$' | grep -vE '(^|/)(vendor|node_modules)/'
+# One bullet per line of the three reports; yarn-berry is yarn, as the findings name it.
+deps_fix_bullets   = awk '{ m = ($$1 == "yarn-berry") ? "yarn" : $$1 } \
+	FILENAME ~ /-fix\.txt$$/ { print "- " m ": " $$2 " " $$3 " → " $$4; next } \
+	FILENAME ~ /-holders\.txt$$/ { print "- " m ": " $$2 " " $$3 " → " $$4 ", holder of " $$5; next } \
+	$$1 == "set" { print "- package.json: override " $$3 " under " $$2 " with " $$4; next } \
+	$$1 == "drop" { print "- package.json: remove the override under " $$2 }' \
+	$(deps_fix_reports)-fix.txt $(deps_fix_reports)-holders.txt $(deps_fix_reports)-overrides.txt
+define deps_fix_body
+`make deps-audit FIX=1` updated the dependencies with a published vulnerability whose fix, or a part of it, the declared constraints allow, together with the holders that kept them from it, and wrote or removed the npm overrides that lift a pinned package within its major. `make deps-audit` names the advisories and what is left.
+endef
+export deps_fix_body
 
 # == php-audit ==
 # nikic/php-parser has no dependency, so its lib/ is all the PHP half loads: no
@@ -814,7 +833,21 @@ profile-run:
 deps-audit: check-app
 ifneq ($(FIX),)
 	@test -z "$(deps_no_advisories)" || { echo "ERROR: FIX=1 updates by the advisories, which NO_ADVISORIES=1 leaves out." >&2; exit 1; }
+else
+	@test -z "$(filter 1,$(COMMIT) $(PR))" || { echo "ERROR: COMMIT=1 and PR=1 commit what FIX=1 writes, and FIX=1 is not given." >&2; exit 1; }
 endif
+ifneq ($(deps_fix_flow),)
+	@$(if $(BODY),test -r "$(BODY)" || { echo "BODY=$(BODY) is not a readable file" >&2; exit 1; };) pr="$(PR)"; \
+	manifests=$$($(deps_fix_manifests)); \
+	[ -n "$$manifests" ] || { echo "ERROR: COMMIT=1 and PR=1 commit the manifests and lock files, and git tracks none here." >&2; exit 1; }; \
+	dirty=$$(git status --porcelain -- $$manifests); \
+	[ -z "$$dirty" ] || { echo "ERROR: FIX=1 writes these files and COMMIT=1 would commit their uncommitted changes along:" >&2; printf '%s\n' "$$dirty" >&2; exit 1; }; \
+	eval "$$branch_flow"; \
+	flow_branch_start ncmake/deps/audit-fix || exit 1; \
+	$(MAKE) -f $(firstword $(MAKEFILE_LIST)) --no-print-directory deps-audit FIX=1 COMMIT=0 PR=0 || { flow_branch_abort "$$branch"; exit 1; }; \
+	mkdir -p "$(cache_dir)" && git add -- $$manifests || { flow_branch_abort "$$branch"; exit 1; }; \
+	flow_branch_finish "$$branch" "build(deps): update vulnerable dependencies" "$$($(deps_fix_bullets))" "$$deps_fix_body" "$$pr" || exit 1
+else
 	@$(audit_core)
 	@$(call ncmake_lib_need,$(deps_libs))
 	@echo "==> deps-audit$(if $(strip $(ARGS)), $(ARGS))$(if $(filter 1,$(NO_ADVISORIES)), NO_ADVISORIES=1) (RUNTIME=$(RUNTIME))" >&2
@@ -852,6 +885,7 @@ ifneq ($(FIX),)
 	fi; \
 	echo "==> FIX=1: $(deps_fix_rounds) rounds, the audit that follows tells what is left" >&2; \
 	exec $(MAKE) -f $(firstword $(MAKEFILE_LIST)) --no-print-directory deps-audit FIX=
+endif
 endif
 
 deps-audit-composer:
@@ -1348,7 +1382,8 @@ It needs podman or docker and the network for the images, about 1.6 GB each.
 endef
 
 define help_deps-audit
-make deps-audit [ARGS="<audit arguments>"] [JSON=<file>] [NO_ADVISORIES=1] [FIX=1]
+make deps-audit [ARGS="<audit arguments>"] [JSON=<file>] [NO_ADVISORIES=1]
+                [FIX=1 [COMMIT=1|PR=1 [BODY=<path>]]]
 
 Checks whether a dependency that ships has a published vulnerability, or a
 licence the app cannot ship it under. A release
@@ -1484,8 +1519,14 @@ run as make npm and make composer run them, composer with PHP=min; an update
 that fails stops the run. FIX=1 does not go together with NO_ADVISORIES=1. The
 deps-updater workflow of ernolf/ncmake-workflows runs it every day on the
 default branch and the stable* branches and opens a pull request with the
-result.
+result. COMMIT=1 runs from main or a stable* branch, puts the rounds on the
+branch ncmake/deps/audit-fix and commits the manifests and lock files they
+changed, one bullet per line of the three reports, and prints the push command;
+an uncommitted change in one of those files stops it before the branch. PR=1
+implies COMMIT=1 and also pushes and opens the pull request, with BODY=<path>
+as for the workflow targets.
   make deps-audit FIX=1                 update what a fix is allowed for
+  make deps-audit FIX=1 PR=1            the same on a branch, as a pull request
 
 It needs the network for the advisories, the released versions and the
 licences the lock file does not record. With
@@ -1887,7 +1928,7 @@ help::
 	@echo "  $(ct)profile$(c0)              What the app costs the requests of a server, against the server without it and its previous release"
 	@echo "    $(cd)optional $(cv)NC=all$(cd), $(cv)PREVIOUS=<tarball|URL>|none$(cd), see $(cv)make help-profile$(c0)"
 	@echo "  $(ct)deps-audit$(c0)           Whether a dependency that ships has a published vulnerability or a licence the app cannot ship"
-	@echo "    $(cd)optional $(cv)ARGS=\"--details\"$(cd), $(cv)NO_ADVISORIES=1$(cd), $(cv)FIX=1$(cd), see $(cv)make help-deps-audit$(c0)"
+	@echo "    $(cd)optional $(cv)ARGS=\"--details\"$(cd), $(cv)NO_ADVISORIES=1$(cd), $(cv)FIX=1$(cd) (with $(cv)COMMIT=1$(cd) or $(cv)PR=1$(cd)), see $(cv)make help-deps-audit$(c0)"
 	@echo "  $(ct)php-audit$(c0)            What the PHP source has, and whether the server can load and run it as the manual describes"
 	@echo "    $(cd)optional $(cv)ARGS=\"--details\"$(cd), see $(cv)make help-php-audit$(c0)"
 	@echo "  $(ct)secrets-audit$(c0)        Whether a key or a token is in what ships, or in the history"

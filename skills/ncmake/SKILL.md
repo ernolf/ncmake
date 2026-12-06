@@ -79,7 +79,7 @@ Follow these before proposing any command. They are the mistakes that cost the m
 | Whether a release tarball installs and runs on a real server | `make install-test TARBALL=<file or https URL>` |
 | Whether the routes, commands, jobs and settings of the app work on a real server | `make build && make runtime-audit` |
 | What the app costs the requests of a server, in queries, cache operations and events | `make build && make profile` |
-| Whether a dependency that ships has a published vulnerability, or a licence the app cannot ship | `make deps-audit` (`FIX=1` updates what the constraints allow, with the holders that let a fix in and npm overrides within the major, maintainer) |
+| Whether a dependency that ships has a published vulnerability, or a licence the app cannot ship | `make deps-audit` (`FIX=1` updates what the constraints allow, with the holders that let a fix in and npm overrides within the major, maintainer; `FIX=1 PR=1` opens the pull request) |
 | What the PHP source of the app has, and whether the server can load and run it as the developer manual describes | `make php-audit` |
 | Whether a key or a token is in what ships, or in the history | `make secrets-audit` |
 | Mark findings of `secrets-audit` as false positives in `.gitleaksignore` | `make secrets-ignore` (maintainer, asks which) |
