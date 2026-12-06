@@ -16,7 +16,11 @@
 //               one above the locked version that each advisory spares and the
 //               first one all of them spare, and composer why-not for that one,
 //               so the analyser can tell whether composer.json allows it; when
-//               it does not, the newest of the first ones that composer allows
+//               it does not, the newest of the first ones that composer allows,
+//               and what composer update --dry-run --with-dependencies over the
+//               package and the holders why-not names reaches: the holders it
+//               lifts, the version the package gets and how many advisories that
+//               one spares
 // Composer decides everything that depends on the constraints; this only picks
 // the version to ask about. Plugins stay off: a plugin of the app would run code
 // of a package the audit is about.
@@ -28,6 +32,9 @@
 
 $composer = getenv('DEPS_AUDIT_COMPOSER') ?: 'composer';
 $advisories = getenv('DEPS_AUDIT_NO_ADVISORIES') !== '1';
+// composer why-not names the app by the name in its composer.json, and __root__
+// without one.
+$rootName = json_decode((string) @file_get_contents('composer.json'), true)['name'] ?? '__root__';
 // composer frames an error to the width of the terminal and breaks its words
 // there; a wide one keeps the message on one line.
 putenv('COLUMNS=1000');
@@ -141,8 +148,46 @@ function fixOf(string $name, string $locked, array $list): array
 				break;
 			}
 		}
+		$fix += lift($name, $list, $fix);
 	}
 	return $fix;
+}
+
+// A newer release of the packages that keep the update from the fix may require
+// a range that lets it in. composer update --dry-run over them and the package
+// tells which releases their own constraints allow and where the package gets;
+// it prints the operations on stderr. A package it removes is required no more.
+function lift(string $name, array $list, array $fix): array
+{
+	global $rootName;
+	$holders = [];
+	foreach ($fix['whyNot']['lines'] as $line) {
+		if (preg_match('/^(\S+) \S+ requires /', trim($line), $m) && $m[1] !== $rootName && $m[1] !== '__root__') {
+			$holders[$m[1]] = true;
+		}
+	}
+	if (!$holders) {
+		return [];
+	}
+	$dry = run(array_merge(['update', '--dry-run', '--no-install', '--with-dependencies'], array_keys($holders), [$name]));
+	if ($dry['rc'] !== 0) {
+		return [];
+	}
+	preg_match_all('/^\s*- (Upgrading|Downgrading|Removing) (\S+) \((\S+)(?: => (\S+))?\)/m', $dry['err'] . "\n" . $dry['out'], $ops, PREG_SET_ORDER);
+	$to = null;
+	$up = [];
+	foreach ($ops as $op) {
+		if ($op[2] === $name) {
+			$to = $op[1] === 'Removing' ? $fix['all'] : ($op[4] ?? null);
+		} elseif (isset($holders[$op[2]]) && $op[1] === 'Upgrading') {
+			$up[] = ['name' => $op[2], 'from' => $op[3], 'to' => $op[4]];
+		}
+	}
+	if ($to === null || !$up) {
+		return [];
+	}
+	$fixes = count(array_filter($list, fn($a) => !affected($to, $a['affectedVersions'] ?? '*')));
+	return $fixes > $fix['stepFixes'] ? ['holders' => $up, 'lift' => $to, 'liftFixes' => $fixes] : [];
 }
 
 $audit = run(['audit', '--locked', '--no-dev', '--format=json', '--abandoned=report']);

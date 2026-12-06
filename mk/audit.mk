@@ -82,7 +82,9 @@
 # advisories from the network, writes its report to build/reports and exits 0
 # with findings: the gates are workflows of ernolf/ncmake-workflows. FIX=1 runs
 # the update each finding names, where the declared constraints allow the fix or
-# a part of it, and audits again.
+# a part of it, lifts with it the holders whose newer release lets it in, writes
+# an npm override within the major of the locked version where none does, and
+# audits again, round by round.
 #
 # php-audit asks what the PHP source of the app has and whether the server can
 # load and run it the way the developer manual describes. lib/php-audit.php
@@ -404,14 +406,21 @@ deps_dir = build/deps-audit
 # NO_ADVISORIES=1, or --no-advisories in ARGS, reaches both halves, so the
 # composer half drops the advisories before they are written to build/deps-audit.
 deps_no_advisories = $(if $(or $(filter 1,$(NO_ADVISORIES)),$(filter --no-advisories,$(ARGS))),1)
-# FIX=1 reads the plan the analyser leaves in build/deps-audit/fix.txt, runs one
-# update per package manager over its packages, in the containers make npm and
-# make composer use, and runs the audit again. The plan moves to
-# build/reports/deps-audit-fix.txt first, since the second run clears
-# build/deps-audit; it names what the updates aimed at, the second report what is
-# left. The commands are the ones the findings name: composer resolves against
-# the PHP floor, as make build does.
-deps_fix_plan = build/reports/deps-audit-fix.txt
+# FIX=1 reads the plan the analyser leaves in build/deps-audit: fix.txt, the
+# packages and the release each update reaches, holders.txt, the holders lifted
+# with them, and overrides.txt, the overrides it wrote into package.json with
+# DEPS_AUDIT_FIX=1 or removed from it. It runs one update per package manager
+# over the packages and holders, in the containers make npm and make composer
+# use, and audits again, since a lifted holder can let in a release that an
+# override then lifts to the fix. A round whose plan has no line the rounds
+# before it had, or the last of deps_fix_rounds, ends with the audit alone. The
+# plans gather in build/reports/deps-audit-{fix,holders,overrides}.txt, since
+# each round clears build/deps-audit; they name what the updates aimed at, the
+# last report what is left. The commands are the ones the findings name:
+# composer resolves against the PHP floor, as make build does.
+deps_fix_reports = build/reports/deps-audit
+deps_fix_rounds  = 5
+deps_fix_round  ?= 1
 deps_fix_cmd  = case $$m in \
 	composer) $(MAKE) -f $(firstword $(MAKEFILE_LIST)) --no-print-directory composer PHP=min ARGS="update $$names --with-dependencies" ;; \
 	npm) $(node_run) '$(node_cd)$(node_npm_setup)npm update '"$$names" ;; \
@@ -815,18 +824,34 @@ endif
 		cp "$(ncmake_lib_dir)/deps-audit.php" $(deps_dir)/ && \
 		$(MAKE) -f $(firstword $(MAKEFILE_LIST)) --no-print-directory deps-audit-composer PHP=min || echo "$$?" >$(deps_dir)/composer.failed; \
 	fi; \
-	$(ncmake_lib_run) '$(call ncmake_lib_guard,deps-audit) DEPS_AUDIT_CMDLINE="$(deps_cmdline)" DEPS_AUDIT_NO_ADVISORIES="$(deps_no_advisories)" node $(ncmake_lib_path)/deps-audit.mjs $(ARGS) $(ncmake_json_arg)'$(if $(FIX), >/dev/null)
+	$(ncmake_lib_run) '$(call ncmake_lib_guard,deps-audit) DEPS_AUDIT_CMDLINE="$(deps_cmdline)" DEPS_AUDIT_NO_ADVISORIES="$(deps_no_advisories)" DEPS_AUDIT_FIX="$(if $(FIX),1)" node $(ncmake_lib_path)/deps-audit.mjs $(ARGS) $(ncmake_json_arg)'$(if $(FIX), >/dev/null)
 ifneq ($(FIX),)
-	@test -f $(deps_dir)/fix.txt || { echo "ERROR: the audit left no $(deps_dir)/fix.txt to update by." >&2; exit 1; }; \
-	mv $(deps_dir)/fix.txt $(deps_fix_plan) || exit 1; \
-	if [ ! -s $(deps_fix_plan) ]; then echo "==> FIX=1: no vulnerable dependency whose fix the declared constraints allow" >&2; fi; \
+	@new=; \
+	for f in fix holders overrides; do \
+		test -f $(deps_dir)/$$f.txt || { echo "ERROR: the audit left no $(deps_dir)/$$f.txt to update by." >&2; exit 1; }; \
+		if [ "$(deps_fix_round)" = 1 ]; then : >$(deps_fix_reports)-$$f.txt || exit 1; fi; \
+		lines=$$(grep -vxF -f $(deps_fix_reports)-$$f.txt $(deps_dir)/$$f.txt); \
+		[ -n "$$lines" ] || continue; \
+		new=1; \
+		printf '%s\n' "$$lines" >>$(deps_fix_reports)-$$f.txt || exit 1; \
+		if [ $$f = overrides ]; then printf '%s\n' "$$lines" | sed 's/^/==> FIX=1: npm, override /' >&2; fi; \
+	done; \
+	if [ -z "$$new" ]; then \
+		[ -s $(deps_fix_reports)-fix.txt ] || [ -s $(deps_fix_reports)-overrides.txt ] \
+			|| echo "==> FIX=1: no vulnerable dependency whose fix or a part of it an update reaches" >&2; \
+		exec $(MAKE) -f $(firstword $(MAKEFILE_LIST)) --no-print-directory deps-audit FIX=; \
+	fi; \
 	for m in composer npm pnpm yarn yarn-berry; do \
-		names=$$(awk -v m=$$m '$$1 == m { print $$2 }' $(deps_fix_plan) | sort -u | paste -sd ' ' -); \
+		names=$$(awk -v m=$$m '$$1 == m { print $$2 }' $(deps_dir)/fix.txt $(deps_dir)/holders.txt | sort -u | paste -sd ' ' -); \
 		[ -n "$$names" ] || continue; \
 		echo "==> FIX=1: $$m, update $$names" >&2; \
 		$(deps_fix_cmd) || exit 1; \
-	done
-	@$(MAKE) -f $(firstword $(MAKEFILE_LIST)) --no-print-directory deps-audit FIX=
+	done; \
+	if [ $(deps_fix_round) -lt $(deps_fix_rounds) ]; then \
+		exec $(MAKE) -f $(firstword $(MAKEFILE_LIST)) --no-print-directory deps-audit FIX=1 deps_fix_round=$$(($(deps_fix_round) + 1)); \
+	fi; \
+	echo "==> FIX=1: $(deps_fix_rounds) rounds, the audit that follows tells what is left" >&2; \
+	exec $(MAKE) -f $(firstword $(MAKEFILE_LIST)) --no-print-directory deps-audit FIX=
 endif
 
 deps-audit-composer:
@@ -1351,6 +1376,18 @@ version decides between the two findings:
 composer decides that itself, with composer why-not. For npm the ranges come
 from package-lock.json or yarn.lock; pnpm-lock.yaml records only those of
 package.json, so for a package further down the finding says so.
+Where a package that depends on the vulnerable one, its holder, excludes the
+fix, a newer release of the holder within its own constraints may let it in:
+for composer.lock composer update --dry-run over the holders and the package
+tells, for package-lock.json the manifests of the holder's releases in the
+registry, the holders of a holder lifted with it and a family that pins each
+other exactly lifted as one. The finding then names that update. For
+package-lock.json, where no release of a holder lets the fix in and the fix
+lies within the major of the locked version, it names an override in the
+overrides of package.json, scoped to the holder and its version, and a lifted
+holder that still pins below the fix gets one in the next round. Only a holder
+that neither reaches keeps the constraint to widen. A fix in another major is
+never forced.
 Not every production package of the npm lock file reaches the bundle. Where
 the build output, after make build or committed, carries source maps or the
 .license files beside its chunks, a vulnerable npm package that neither names,
@@ -1420,23 +1457,34 @@ JSON=<file> writes the JSON of ARGS=--json to <file> as well, from the same run,
 and the report is printed as without it. The file can lie outside the app; it is
 replaced once the run is complete, and a run that stops on an error writes none.
 
-FIX=1 writes the lock files: for every vulnerable package whose fixed release
-the declared constraints do not exclude, vulnerable-dependency,
-vulnerable-dependency-not-bundled and vulnerable-dependency-dev, it runs the
-update the finding names, one per package manager over all its packages, and
-then audits again; only the second report is printed. A
-vulnerable-dependency-pinned stays, and so does a dev dependency whose fix a
-constraint excludes, since only a wider constraint in package.json or
-composer.json lets its fix in. When a release the constraints allow fixes some
-of its advisories, the finding names it and FIX=1 updates to it all the same.
+FIX=1 writes the lock files, and the overrides of package.json: for every
+vulnerable package whose fixed release the declared constraints do not
+exclude, vulnerable-dependency, vulnerable-dependency-not-bundled and
+vulnerable-dependency-dev, it runs the update the finding names, one per
+package manager over all its packages, and then audits again. Where the finding
+names holders to lift, they are updated with the package; where it names an
+override, FIX=1 writes it into package.json before the update, and removes an
+override of that shape again once no package in package-lock.json matches its
+holder and version. Since a lifted holder can let in a release that an override
+then lifts to the fix, the audit and the updates repeat until a round plans
+nothing the rounds before it did, at most five times; only the last report is
+printed. What a holder pins, a vulnerable-dependency-pinned and a dev
+dependency alike, stays where neither reaches the fix: only a wider constraint
+in package.json or composer.json, or a new major, lets it in. When a release the
+constraints allow fixes some of its advisories, the finding names it and FIX=1
+updates to it all the same. Over all the rounds,
 build/reports/deps-audit-fix.txt lists what the updates aimed at, one package
 per line: manager, package, locked version, and the release that fixes every
-advisory or, where a constraint excludes it, the one that fixes some of them
-within the constraints. The updates run as make npm and make composer run
-them, composer with PHP=min; an update that fails stops the run. FIX=1 does
-not go together with NO_ADVISORIES=1. The deps-updater workflow of
-ernolf/ncmake-workflows runs it every day on the default branch and the
-stable* branches and opens a pull request with the result.
+advisory or else the one the update reaches;
+build/reports/deps-audit-holders.txt the holders lifted with it: manager,
+holder, locked version, new version, package; and
+build/reports/deps-audit-overrides.txt the overrides written and removed:
+set <holder>@<version> <package> <range>, drop <holder>@<version>. The updates
+run as make npm and make composer run them, composer with PHP=min; an update
+that fails stops the run. FIX=1 does not go together with NO_ADVISORIES=1. The
+deps-updater workflow of ernolf/ncmake-workflows runs it every day on the
+default branch and the stable* branches and opens a pull request with the
+result.
   make deps-audit FIX=1                 update what a fix is allowed for
 
 It needs the network for the advisories, the released versions and the
