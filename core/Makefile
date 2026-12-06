@@ -1273,6 +1273,161 @@ if high and key(new) >= key(high):
 endef
 export version_range
 
+# The update type the supported environments call for, for make version. The
+# release process of Nextcloud asks for a minor release when an app supports a new
+# Nextcloud major or PHP version, or drops one past its end of life, and for a major
+# release when it drops one that is still maintained. The supported Nextcloud
+# majors are the <nextcloud> range of info.xml; the PHP versions are the <php> range
+# of info.xml, the bound the server enforces, or without it the floor of composer.json
+# as consistency-audit reads it. Both are compared between the working tree, which
+# make version commits, and the newest tag reachable from HEAD that is no
+# pre-release, since the App Store offers a pre-release to beta testers only. The
+# majors and their maintenance come from data/nextcloud-server.json, the PHP
+# versions and their end of security support from data/php-schedule.json; a file
+# that cannot be read leaves its comparison out and says so. Arguments: the two data
+# files and the new version; without it the changes and the least version they call
+# for are printed before the prompt, with it a lower version asks y/N first, and
+# anything but y exits 3.
+define version_compat
+import datetime
+import json
+import re
+import subprocess
+import sys
+import xml.etree.ElementTree as E
+
+server_file, php_file = sys.argv[1], sys.argv[2]
+new = sys.argv[3] if len(sys.argv) > 3 else ''
+form = re.compile(r'^([0-9]+)\.([0-9]+)\.([0-9]+)(?:-(alpha|beta|rc)\.([0-9]+))?$$')
+doc = 'https://docs.nextcloud.com/server/latest/developer_manual/app_publishing_maintenance/release_process.html'
+today = datetime.date.today().isoformat()
+
+
+def git(*args):
+    r = subprocess.run(('git',) + args, capture_output=True, encoding='utf-8')
+    return r.stdout if r.returncode == 0 else None
+
+
+def read(path):
+    try:
+        with open(path, encoding='utf-8') as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def values(path):
+    try:
+        return json.loads(read(path) or '')['values']
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def numbers(v, n):
+    return tuple(int(x) for x in re.findall(r'[0-9]+', v or '')[:n]) or None
+
+
+def stated(info, composer):
+    """((Nextcloud min, max), (PHP min, max)); a bound not stated is None."""
+    try:
+        deps = E.fromstring(info).find('dependencies')
+    except (E.ParseError, TypeError):
+        return None
+    if deps is None:
+        return None
+    nc, php = deps.find('nextcloud'), deps.find('php')
+    nc = (numbers(nc.get('min-version'), 1), numbers(nc.get('max-version'), 1)) if nc is not None else (None, None)
+    php = (numbers(php.get('min-version'), 2), numbers(php.get('max-version'), 2)) if php is not None else (None, None)
+    if php[0] is None:
+        try:
+            req = json.loads(composer or '{}').get('require', {}).get('php', '')
+        except ValueError:
+            req = ''
+        m = re.search(r'[0-9]+(?:\.[0-9]+)*', req)
+        php = (numbers(m.group(0), 2) if m else None, php[1])
+    return nc, php
+
+
+def within(universe, bounds):
+    """The members a range allows; like the server, compared to the length of the bound."""
+    lo, hi = bounds
+    return {u for u in universe if (lo is None or u[:len(lo)] >= lo) and (hi is None or u[:len(hi)] <= hi)}
+
+
+def named(items, show):
+    items = sorted(items)
+    return ', '.join(show(i) for i in items) if len(items) <= 3 else '%s to %s' % (show(items[0]), show(items[-1]))
+
+
+finals = [t[1:] for t in (git('tag', '--list', 'v*', '--merged', 'HEAD') or '').split() if form.match(t[1:]) and '-' not in t]
+if not finals:
+    sys.exit(0)
+base = max(finals, key=lambda v: tuple(int(p) for p in v.split('.')))
+old = stated(git('show', 'v%s:appinfo/info.xml' % base), git('show', 'v%s:composer.json' % base))
+cur = stated(read('appinfo/info.xml'), read('composer.json'))
+if old is None or cur is None:
+    sys.exit(0)
+
+changes, skipped = [], []
+srv = values(server_file)
+if srv:
+    first = min([int(m) for m in srv['php']] + [b[0][0] for b in (old[0], cur[0]) if b[0]])
+    majors = {(m,) for m in range(first, int(srv['master']) + 1)}
+    was, now = within(majors, old[0]), within(majors, cur[0])
+    ended = {m for m in was - now if m[0] < min(srv['maintained'])}
+    show = lambda m: str(m[0])
+    if now - was:
+        changes.append((1, 'Nextcloud %s added' % named(now - was, show)))
+    if ended:
+        changes.append((1, 'Nextcloud %s dropped, past its end of life' % named(ended, show)))
+    if was - now - ended:
+        changes.append((2, 'Nextcloud %s dropped, still maintained' % named(was - now - ended, show)))
+else:
+    skipped.append('the Nextcloud majors (data/nextcloud-server.json could not be read)')
+php = values(php_file)
+if php:
+    branches = {numbers(b, 2): s for b, s in php.items()}
+    was, now = within(branches, old[1]), within(branches, cur[1])
+    ended = {b for b in was - now if branches[b].get('end', '') <= today}
+    show = lambda b: '%d.%d' % b
+    if now - was:
+        changes.append((1, 'PHP %s added' % named(now - was, show)))
+    if ended:
+        changes.append((1, 'PHP %s dropped, past its end of life' % named(ended, show)))
+    if was - now - ended:
+        changes.append((2, 'PHP %s dropped, still maintained' % named(was - now - ended, show)))
+else:
+    skipped.append('the PHP versions (data/php-schedule.json could not be read)')
+
+level = max((c[0] for c in changes), default=0)
+x, y, z = (int(p) for p in base.split('.'))
+least = (x + 1, 0, 0) if level == 2 else (x, y + 1, 0)
+kind = 'major' if level == 2 else 'minor'
+if not new:
+    for s in skipped:
+        print('==> The update type leaves out %s.' % s)
+    if level:
+        print('==> Since v%s: %s.' % (base, '; '.join(c[1] for c in changes)))
+        print('    The release process of Nextcloud calls that a %s release: %d.%d.%d or above.' % ((kind,) + least))
+    sys.exit(0)
+if not level or tuple(int(p) for p in form.match(new).groups()[:3]) >= least:
+    sys.exit(0)
+print('Version %s is below %d.%d.%d, the %s release the changes since v%s call for:' % ((new,) + least + (kind, base)))
+for c in changes:
+    print('  - %s: %s' % (c[1], 'major' if c[0] == 2 else 'minor'))
+print('The release process of Nextcloud versions an app semantically, so that an admin')
+print('can tell from the number what an update brings: supporting a new Nextcloud major')
+print('or PHP version, or dropping one past its end of life, is a minor release; dropping')
+print('one that is still maintained is a major release, since the update no longer runs')
+print('where the app ran before. %s' % doc)
+try:
+    answer = input('Release %s anyway? [y/N] ' % new)
+except EOFError:
+    answer = ''
+sys.exit(0 if answer.strip().lower() in ('y', 'yes') else 3)
+endef
+export version_compat
+
 # Open the next release (maintainer only - needs repo write access). Runs from main or from a
 # stable* maintenance branch, explains itself, and warns when a manifest description drifts
 # from the info.xml summary (the single source of truth - absent description fields are fine
@@ -1280,7 +1435,9 @@ export version_range
 # Prompts + validates the version (empty = abort): X.Y.Z or a pre-release of it, no existing
 # tag anywhere, and inside the range the branch owns (version_range, printed before the
 # prompt): on main above every tag, on stable* above the newest tag reachable from HEAD and
-# below the next tag of a newer line. Then branches off into
+# below the next tag of a newer line. The Nextcloud majors and PHP versions added or dropped
+# since the newest final release (version_compat) are printed before the prompt as well, and
+# a version below the minor or major release they call for asks y/N. Then branches off into
 # ncmake/release/X.Y.Z (branches created by ncmake carry the ncmake/ prefix), records the
 # branch it started from as ncmake-base in the git config of the release branch, and commits
 # the bump there: info.xml/composer.json/package.json plus the re-synced lockfiles (via
@@ -1311,11 +1468,15 @@ version: check-app
 	latest=$$($(git_tags) --list 'v*' --merged HEAD --sort=-v:refname | head -1 | sed 's/^v//'); \
 	latest=$${latest:-0.0.0}; \
 	python3 -c "$$version_range" version "$$cur" || exit 1; \
+	server_data="$(call ncmake_data_file,nextcloud-server)"; php_data="$(call ncmake_data_file,php-schedule)"; \
+	python3 -c "$$version_compat" "$$server_data" "$$php_data" || exit 1; \
 	printf 'New version (latest tag on %s: %s, empty = abort): ' "$$cur" "$$latest"; read new; \
 	[ -z "$$new" ] && { echo "Aborted."; exit 0; }; \
 	echo "$$new" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-$(prerelease_re))?$$' || { echo "Not a X.Y.Z or X.Y.Z-alpha.N/-beta.N/-rc.N version: $$new" >&2; exit 1; }; \
 	git rev-parse --verify --quiet "refs/tags/v$$new" >/dev/null && { echo "Tag v$$new already exists - pick another version." >&2; exit 1; }; \
 	python3 -c "$$version_range" version "$$cur" "$$new" || exit 1; \
+	python3 -c "$$version_compat" "$$server_data" "$$php_data" "$$new"; \
+	case $$? in 0) ;; 3) echo "Aborted."; exit 0;; *) exit 1;; esac; \
 	branch="ncmake/release/$$new"; \
 	git rev-parse --verify --quiet "refs/heads/$$branch" >/dev/null && { echo "Branch $$branch already exists - delete it or pick another version." >&2; exit 1; }; \
 	git checkout -b "$$branch" || exit 1; \
@@ -3141,6 +3302,20 @@ another major.minor, or than the info.xml version on main while that is not
 tagged yet. So stable0.4 from v0.4.3 releases 0.4.x below main's 0.5.0, and
 stable0.5 from v0.4.3 releases 0.5.x below main's 0.6.0. A major.minor that a
 tag outside the branch has stays with that branch, on main as on stable*.
+
+The release process of Nextcloud asks for a minor release when an app supports
+a new Nextcloud major or PHP version, or drops one past its end of life, and for
+a major release when it drops one that is still maintained. Before the prompt,
+make version compares the <nextcloud> and <php> ranges of info.xml (without
+<php min-version>, the PHP floor of composer.json) between the working tree and
+the newest tag reachable from HEAD that is no pre-release, and prints what was
+added or dropped and the least version that calls for. A version below it, a
+pre-release counted by its X.Y.Z, asks y/N with the reason and the link to the
+release process; anything but y aborts. The Nextcloud majors and their end of
+life come from data/nextcloud-server.json, the PHP versions and their end of
+security support from data/php-schedule.json (php.net); a data file that cannot
+be fetched leaves its comparison out, and make version says so.
+
 Branches off into ncmake/release/X.Y.Z and commits the bump there (info.xml,
 composer.json/package.json and the re-synced lockfiles). Screenshot URLs in
 info.xml that point into the app's own repository at a release tag, on
