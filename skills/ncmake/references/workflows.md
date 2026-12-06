@@ -54,7 +54,7 @@ Status per file: `installed`, `update available`, `modified` (local edits, never
 | Command | Effect |
 | --- | --- |
 | `make workflows-install W="lint-php,psalm-matrix"` | fetches the named workflows (the `.yml` suffix is optional, comma or space separated) |
-| `make workflows-update` | brings every managed workflow to the current upstream state, skipping locally modified ones with a note |
+| `make workflows-update` | brings every managed workflow to the current upstream state, skipping locally modified ones with a note; off the `stable*` branches it also installs the lint workflows the repository lacks whose make target finds a tracked file to check, as `make lint-applicable` prints them |
 
 On install, GitHub's template placeholders are substituted (`$default-branch` from the origin HEAD; unknown ones are reported and left as they are) and the org-scoped runner labels of `data/github-runners.json` are rewritten to `ubuntu-latest` unless the origin owner is `wf_runner_org`, default `nextcloud`. Source, upstream sha and content hash go into `.github/workflows/.ncmake-workflows.json`, accompanied by a `.license` sidecar that keeps `make reuse` green without a `REUSE.toml` edit. Commit the lock and its sidecar together with the workflows.
 

@@ -388,6 +388,17 @@ def cmd_update():
         return
     cat = catalog()
     todo = []
+    # The lint workflows whose make target finds a file to check, as the recipe
+    # read them from make lint-applicable: one the repository lacks comes in.
+    for target in os.environ.get('wf_lint_add', '').split():
+        name = target + '.yml'
+        if name in lock or name not in cat:
+            continue
+        if state(name, cat[name], lock) == 'unmanaged':
+            print('skipped (finds files to check, but %s is not managed): %s' % (name, target))
+            continue
+        print('added (finds files to check): %s' % name)
+        todo.append(name)
     for name in sorted(lock):
         st = state(name, cat.get(name), lock)
         if st == 'modified':
@@ -432,7 +443,7 @@ define wf_install_body
 `make workflows-install` added these ncmake-managed workflows from their sources (the app's .ncmake/workflows/, ernolf/ncmake-workflows, nextcloud/.github). Review the diff and merge.
 endef
 define wf_update_body
-`make workflows-update` refreshed these ncmake-managed workflows from their sources (the app's .ncmake/workflows/, ernolf/ncmake-workflows, nextcloud/.github). Locally modified workflows are left untouched. Review the diff and merge.
+`make workflows-update` refreshed these ncmake-managed workflows from their sources (the app's .ncmake/workflows/, ernolf/ncmake-workflows, nextcloud/.github) and added the lint workflows whose make target finds a file to check here. Locally modified workflows are left untouched. Review the diff and merge.
 endef
 export wf_install_body
 export wf_update_body
@@ -458,6 +469,13 @@ wf_branch_finish() {
 }
 endef
 export wf_flow
+
+# A line keeps the set of workflows of the tag it started from, so only a branch
+# other than stable* gains the lint workflows that would find a file to check;
+# the lint module names them. Without that module nothing is added.
+wf_lint_detect = case "$$(git rev-parse --abbrev-ref HEAD 2>/dev/null)" in stable*) wf_lint_add= ;; \
+	*) $(if $(value lint_targets),wf_lint_add=$$($(MAKE) -f $(firstword $(MAKEFILE_LIST)) --no-print-directory lint-applicable) || exit 1,\
+		echo "No lint module loaded (make dev-init): no lint workflow is added." >&2; wf_lint_add=) ;; esac; export wf_lint_add
 
 .PHONY: workflows workflows-list workflows-install workflows-update
 
@@ -486,6 +504,7 @@ workflows-install:
 
 workflows-update:
 	@$(if $(BODY),test -r "$(BODY)" || { echo "BODY=$(BODY) is not a readable file" >&2; exit 1; };) commit="$(COMMIT)"; pr="$(PR)"; if [ "$$pr" = "1" ]; then commit=1; fi; \
+	$(wf_lint_detect); \
 	rm -f "$(cache_dir)/wf_licenses"; export wf_license_file="$(cache_dir)/wf_licenses"; \
 	if [ "$$commit" != "1" ]; then \
 		$(wf_run) update; \
@@ -574,6 +593,12 @@ files are left alone. A license text an updated file needs is
 added as for workflows-install. Run it from time to time (or after a
 workflows-list showed updates) and commit the result.
 
+It also adds the lint workflows the repository lacks whose make target would
+find a tracked file to check, as make lint-applicable prints them: a repository
+that gains shell scripts gains lint-shell. Only off the stable* branches, since
+a line keeps the set of workflows of the tag it started from, and only with the
+lint module loaded. A file of that name that ncmake does not manage stays.
+
 Without flags it only writes the files and reminds you to commit - that is what
 the automatic updater relies on. COMMIT=1 runs from main or a stable* branch,
 commits the result on branch ncmake/ci/workflow-update (on stableX.Y:
@@ -594,5 +619,6 @@ help::
 	@echo "$(ch)CI workflows (developer module):$(c0)"
 	@echo "  $(ct)workflows-list$(c0)       List available workflows (app folder, ncmake, nextcloud) with status"
 	@echo "  $(ct)workflows-install$(c0) $(cv)W=...$(c0)  Install workflows into .github/workflows/ (names from the list)"
-	@echo "  $(ct)workflows-update$(c0)     Update all managed workflows (locally modified ones are skipped)"
+	@echo "  $(ct)workflows-update$(c0)     Update all managed workflows (locally modified ones are skipped),"
+	@echo "                       add the lint workflows that would find a file to check"
 	@echo "    $(cd)add $(cv)COMMIT=1$(cd) to commit on a branch, or $(cv)PR=1$(cd) to commit and open the PR$(c0)"
