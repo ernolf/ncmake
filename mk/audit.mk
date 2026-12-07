@@ -1556,12 +1556,18 @@ capabilities. And it reports findings:
   dependencies     a package in vendor/ that the server ships as well, and
                    development tools in require-dev of the root
   public API       OC\ and OC_ classes and OC::$$server, a class that
-                   implements what the API marks Consumable, the logging
-                   methods of ILogger
+                   implements what the API marks Consumable, a class,
+                   method or constant of the API, or a method of it the app
+                   overrides, that a declared major no longer has, that the
+                   oldest ones do not have yet, that is deprecated, or that
+                   is deprecated and Nextcloud master no longer has, and a
+                   listener on a legacy hook of the server
+  templates        an inline script the Content Security Policy of the
+                   server does not run, and inline style
   registrations    a class info.xml names that is missing or is not what the
                    server expects there, the same for a setup check, an
-                   expensive repair step outside post-migration, a job that
-                   overrides execute(), appinfo/install.php and update.php
+                   expensive repair step outside post-migration,
+                   appinfo/install.php and update.php
   performance      a DAV plugin on propFind without preloadCollection, a
                    user loaded for its display name, transactions by hand,
                    a timed job without time sensitivity, a listener or a
@@ -1576,12 +1582,21 @@ capabilities. And it reports findings:
                    access declared by annotation only, an OpenAPI
                    specification that differs from the OCS routes or is
                    missing
+  migrations       a name longer than the server allows, a boolean column
+                   that is NotNull, a NotNull column added to an existing
+                   table with '' as its default, a string column longer than
+                   4000, one index or foreign key name on two tables, a file
+                   without the class the server loads from its name
 
 What the server has in which major is not written into ncmake: it is the
 package nextcloud/ocp and composer.lock of nextcloud/3rdparty per major, kept
 in data/ of ncmake, and so is the list of apps whose routes may state their
 root, from the route parser of nextcloud/server. A finding that depends on a major is held against the
 range info.xml declares, so "the last major that has it" is read, not known.
+The findings on a use of the public API over the majors carry uses in the
+JSON: for each place the symbol, the first and the last major that have it
+(majors) and the majors without it (missing), of the declared range, or for
+ocp-removed-soon those after the last one that has it.
 A class is judged by what it extends only where all of that is a class of the
 app, of the public API or of PHP.
 
