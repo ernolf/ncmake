@@ -775,7 +775,10 @@ export cliff_config
 # so hand-written entries survive and move with the rest. Exit 2 means nothing was
 # written, because there was nothing new to write. --entries receives the new
 # entries, which become the bullets of the commit. --eol is the line ending of the
-# whole file it writes, whatever endings it read.
+# whole file it writes, whatever endings it read. --known names the lines that
+# commits in the range added to CHANGELOG.md: a new entry that the file holds or
+# one of those lines held, as the same line or with the same pull request number
+# '(#N)' at its end, is documented already and left out.
 define changelog_tool
 import argparse
 import datetime
@@ -789,6 +792,7 @@ UNRELEASED = re.compile(r'^## \[Unreleased\]', re.IGNORECASE)
 GROUP = re.compile(r'^### +(.*?) *$$')
 LINK_REF = re.compile(r'^\[[^\]]+\]: ')
 NO_CHANGES = re.compile(r'^No notable changes since \S+\.$$')
+PR_NUMBER = re.compile(r'\(#(\d+)\)$$')
 
 
 def strip_blank(lines):
@@ -823,6 +827,18 @@ def merge(groups, new):
     return merged
 
 
+def undocumented(entries, texts, numbers):
+    # An entry spans its '- ' line and the lines below it up to the next one.
+    out, keep = [], True
+    for line in entries:
+        if line.startswith('- '):
+            m = PR_NUMBER.search(line.strip())
+            keep = line.strip() not in texts and not (m and m.group(1) in numbers)
+        if keep:
+            out.append(line)
+    return strip_blank(out)
+
+
 def render(heading, intro, groups, refs):
     out = [heading, '']
     if intro:
@@ -846,13 +862,21 @@ def main():
     p.add_argument('--link', default='')
     p.add_argument('--since', default='', help='the pre-release this release follows, if any')
     p.add_argument('--eol', choices=('lf', 'crlf'), default='lf')
+    p.add_argument('--known', default='', help='the lines commits in the range added to the changelog')
     a = p.parse_args()
 
     with open(a.new, 'r', encoding='utf-8') as f:
         _, new, _ = parse([line for line in f.read().split('\n') if not SECTION.match(line)])
-    new = {g: e for g, e in new.items() if e}
     with open(a.changelog, 'r', encoding='utf-8') as f:
         lines = f.read().split('\n')
+    held = [line.strip() for line in lines]
+    if a.known:
+        with open(a.known, 'r', encoding='utf-8') as f:
+            held += [line.strip() for line in f.read().split('\n')]
+    texts = {line for line in held if line}
+    numbers = {m.group(1) for m in map(PR_NUMBER.search, held) if m}
+    new = {g: undocumented(e, texts, numbers) for g, e in new.items()}
+    new = {g: e for g, e in new.items() if e}
 
     starts = [i for i, line in enumerate(lines) if SECTION.match(line)]
     top = next((i for i in starts if UNRELEASED.match(lines[i])), None)
@@ -1527,13 +1551,16 @@ version: check-app
 # keeps only its heading. A pre-release gets a section of its own, and the release
 # after it lists what came since that pre-release; when nothing came, the line
 # 'No notable changes since X.Y.Z-rc.N.'.
-# Each run takes the commits since the last commit that changed CHANGELOG.md, so
-# what an earlier run wrote, and what was written or edited by hand, is kept word
-# for word. A CHANGELOG.md with uncommitted changes means the previous run is not
-# committed yet: the run stops instead of adding the same commits twice. A commit
-# that a tag already holds is never listed: the range starts at the newest version
-# tag reachable from HEAD when that tag is newer than the last change to
-# CHANGELOG.md. git-cliff runs without --unreleased, which would replace the range
+# Each run takes the commits since the newest version tag reachable from HEAD, or
+# all of them when there is none, so a commit that a tag already holds is never
+# listed. A commit whose entry CHANGELOG.md holds, or a commit since that tag added
+# to it, is documented already and left out (see changelog_tool), so what an
+# earlier run wrote, and what was written or edited by hand, is kept word for word
+# and not written twice. The range does not start at the last change to
+# CHANGELOG.md: a change that documents nothing, such as one to the layout of the
+# older sections, would hide every commit before it. A CHANGELOG.md with
+# uncommitted changes means the previous run is not committed yet: the run stops.
+# git-cliff runs without --unreleased, which would replace the range
 # by everything since the newest tag. --use-branch-tags keeps the tags of other
 # release lines out. The rest of the file - header, preamble and older sections -
 # is never touched. A '## [X.Y.Z]' section that exists while vX.Y.Z is not tagged
@@ -1573,11 +1600,10 @@ changelog: check-app
 		flow_branch_start ncmake/docs/changelog "$$hint" || exit 1; \
 	fi; \
 	if [ -f cliff.toml ]; then cfg="cliff.toml"; else cfg="build/cache/cliff.toml"; printf '%s\n' "$$cliff_config" > "$$cfg"; fi; \
-	last=$$(git log -1 --format=%H -- CHANGELOG.md 2>/dev/null); \
 	if [ "$$mode" = release ]; then tagopt="--tag v$$ver"; else tagopt=""; fi; \
-	if [ -n "$$last" ]; then since="the last change to CHANGELOG.md ($$(git rev-parse --short $$last))"; else since="the first commit"; fi; \
-	from="$$last"; \
-	if [ -n "$$latest" ] && { [ -z "$$last" ] || git merge-base --is-ancestor "$$last" "v$$latest"; }; then from="v$$latest"; since="v$$latest"; fi; \
+	if [ -n "$$latest" ]; then from="v$$latest"; since="v$$latest"; else from=""; since="the first commit"; fi; \
+	git log -p --no-color --no-ext-diff --no-renames --format= $${from:+$$from..HEAD} -- CHANGELOG.md \
+		| sed -n -e '/^+++ /d' -e 's/^+//p' > "$(cache_dir)/changelog_known"; \
 	echo "==> Generating '## [$$what]' from the untagged commits since $$since ($(RUNTIME))..."; \
 	$(node_run) "git config --global --add safe.directory /app 2>/dev/null; npx --yes git-cliff@2 --config $$cfg --use-branch-tags $$tagopt --strip all $${from:+$$from..HEAD}" > "$(cache_dir)/changelog_new.md" \
 		|| { echo "git-cliff failed" >&2; [ "$$commit" = 1 ] && flow_branch_abort "$$branch"; exit 1; }; \
@@ -1587,15 +1613,15 @@ changelog: check-app
 		[ -n "$(gh_slug)" ] && link="https://github.com/$(gh_slug)/releases/tag/v$$ver"; \
 	fi; \
 	$(changelog_run) --mode "$$mode" --changelog CHANGELOG.md --new "$(cache_dir)/changelog_new.md" --entries "$(cache_dir)/changelog_entries" \
-		--version "$$ver" --link "$$link" --since "$$pre" --eol "$$eol"; rc=$$?; \
+		--version "$$ver" --link "$$link" --since "$$pre" --eol "$$eol" --known "$(cache_dir)/changelog_known"; rc=$$?; \
 	if [ "$$rc" = 2 ]; then \
 		[ "$$commit" = 1 ] && flow_branch_abort "$$branch"; \
 		if [ "$$mode" = unreleased ]; then \
-			echo "No undocumented user-visible changes since the last change to CHANGELOG.md (only skipped commit types)."; \
+			echo "No undocumented user-visible changes since $$since (only skipped commit types and documented ones)."; \
 		elif [ -n "$$update" ]; then \
-			echo "Nothing under '## [Unreleased]' and no undocumented user-visible changes since the last change to CHANGELOG.md (only skipped commit types) - '## [$$ver]' stays as it is."; \
+			echo "Nothing under '## [Unreleased]' and no undocumented user-visible changes since $$since (only skipped commit types and documented ones) - '## [$$ver]' stays as it is."; \
 		else \
-			echo "Nothing under '## [Unreleased]' and no undocumented user-visible changes since the last tag (only skipped commit types)."; \
+			echo "Nothing under '## [Unreleased]' and no undocumented user-visible changes since $$since (only skipped commit types and documented ones)."; \
 			echo "Add a hand-written '## [$$ver]' section if this release still warrants an entry (e.g. translation updates)."; \
 		fi; \
 		exit 0; \
@@ -3334,11 +3360,13 @@ endef
 define help_changelog
 make changelog [UNRELEASED=1] [AMEND=1|COMMIT=1] [PR=1 [BODY=<path>]] [EOL=lf|crlf]
 
-Fills CHANGELOG.md from the conventional commits since the last commit that
-changed it (feat to Added, fix to Fixed, perf to Changed;
+Fills CHANGELOG.md from the conventional commits since the newest version tag
+(feat to Added, fix to Fixed, perf to Changed;
 build/ci/test/chore/docs/refactor/style, merges and Transifex bot commits are
-skipped). What was written before, by an earlier run or by hand, is kept word
-for word.
+skipped). A commit is left out when CHANGELOG.md holds its entry, or a commit
+since that tag added it, as the same line or with the same pull request number
+"(#N)" at its end. What was written before, by an earlier run or by hand, is
+kept word for word.
 
 Without a pending version bump (or with UNRELEASED=1) the new entries go under
 "## [Unreleased]", on any branch, for example right after the commit they
