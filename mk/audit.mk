@@ -1575,13 +1575,13 @@ capabilities. And it reports findings:
   platform         time() and new DateTime() in lib/, app config without a
                    lexicon, HTTP requests past IClientService
   endpoints        a route whose controller class or method is missing, a
-                   route declared twice, one nothing in the app calls, a URL
-                   of the frontend no route matches, a public controller
-                   method no route reaches, CSRF switched off on a route
-                   that changes state, a public page without rate limit,
-                   access declared by annotation only, an OpenAPI
-                   specification that differs from the OCS routes or is
-                   missing
+                   route declared twice, one an earlier route takes every
+                   request of, one nothing in the app calls, a URL of the
+                   frontend no route matches, a public controller method no
+                   route reaches, CSRF switched off on a route that changes
+                   state, a public page without rate limit, access declared
+                   by annotation only, an OpenAPI specification that differs
+                   from the OCS routes or is missing
   migrations       a name longer than the server allows, a boolean column
                    that is NotNull, a NotNull column added to an existing
                    table with '' as its default, a string column longer than
