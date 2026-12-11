@@ -241,9 +241,11 @@ lint_php_given   = $(or $(strip $(subst ;, ,$(subst $(lint_comma), ,$(PHP_VERSIO
 lint_php_digits  = $(subst .,,$(subst 0,,$(subst 1,,$(subst 2,,$(subst 3,,$(subst 4,,$(subst 5,,$(subst 6,,$(subst 7,,$(subst 8,,$(subst 9,,$(1))))))))))))
 lint_php_versions = $(foreach v,$(lint_php_given),$(if $(call lint_php_digits,$(v)),,$(if $(subst .,,$(v)),$(v))))
 # The files, as git pathspecs: the tracked PHP files outside a dependency tree,
-# whose shipped part php-compat checks, and outside the template of a generator,
-# whose path holds {{.
-lint_php_files = '*.php' '*.phtml' ':(exclude,glob)**/vendor/**' ':(exclude,glob)**/node_modules/**' ':(exclude)*{{*'
+# whose shipped part php-compat checks, outside a stubs directory, whose
+# declarations for psalm or phpstan are never loaded and need not compile (a stub
+# gives an interface method a body, or declares a function PHP already has), and
+# outside the template of a generator, whose path holds {{.
+lint_php_files = '*.php' '*.phtml' ':(exclude,glob)**/vendor/**' ':(exclude,glob)**/node_modules/**' ':(exclude,glob)**/stubs/**' ':(exclude)*{{*'
 # php -l per version over the tracked files on stdin, the exact version first. The
 # image is the plain PHP image: php -l needs no extension. With RUNTIME=bare the
 # host's php<version> runs, or its php when that is the version; without either
@@ -506,8 +508,9 @@ Runs php -l over the tracked PHP files, once per PHP version, as the
 lint-php-syntax workflow of ncmake-workflows does, and fails where that
 workflow fails: on a parse or fatal error under any of the versions. A
 dependency tree under vendor/ or node_modules/ is left out, as make php-compat
-checks what of it ships, and so is a path with {{, the template of a generator. A warning
-or deprecation php -l prints is [i]. The versions are, in this order, those of
+checks what of it ships, and so are a stubs/ directory, which only psalm or
+phpstan reads, and a path with {{, the template of a generator. A warning or
+deprecation php -l prints is [i]. The versions are, in this order, those of
 PHP_VERSIONS, those of a .php-version file in the checkout, or the default; they
 are separated by spaces, commas or semicolons, and only digits and dots make a
 version. The default in an app is the PHP range its servers run on: the floor
