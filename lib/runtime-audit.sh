@@ -144,9 +144,15 @@ OC_PASS=${user#*:} occ user:add --password-from-env "${user%%:*}" >"$out/user.tx
 deps_setup "$out"
 
 # What the server has without the app. An app the server ships is disabled
-# first, so its own commands and settings count as new.
+# first, so its own commands and settings count as new. An app of alwaysEnabled
+# in core/shipped.json the server refuses to disable: what it registers is
+# there before, and the file always-enabled says so.
 if [ -d "$web/apps/$app" ]; then
-	occ app:disable "$app" >"$out/shipped.txt" 2>&1
+	if php -r 'exit(in_array($argv[1], json_decode(file_get_contents($argv[2]), true)["alwaysEnabled"] ?? [], true) ? 0 : 1);' "$app" "$web/core/shipped.json"; then
+		: >"$out/always-enabled"
+	else
+		occ app:disable "$app" >"$out/shipped.txt" 2>&1
+	fi
 fi
 commands before
 settings >"$out/settings.before"
@@ -234,7 +240,13 @@ while IFS=$tab read -r name verb as path; do
 done <"$dir/plan"
 
 settings >"$out/settings.after"
-comm -13 "$out/settings.before" "$out/settings.after" | cut -d' ' -f1,2 | sort -u | while read -r kind section; do
+# The forms of an app the server keeps enabled are there before it, so they are
+# those of its namespace.
+if [ -e "$out/always-enabled" ]; then
+	grep -F " OCA\\$ns\\" "$out/settings.after"
+else
+	comm -13 "$out/settings.before" "$out/settings.after"
+fi | cut -d' ' -f1,2 | sort -u | while read -r kind section; do
 	case $kind in
 		admin) path=/index.php/settings/admin/$section ;;
 		*) path=/index.php/settings/user/$section ;;
@@ -245,11 +257,13 @@ done
 request capabilities all GET admin '/ocs/v2.php/cloud/capabilities?format=json' -o "$out/capabilities.after.json"
 request dav all PROPFIND admin /remote.php/dav/files/admin/ -H 'Depth: 1'
 
-begin
-occ app:disable "$app" >"$out/disable.txt" 2>&1
-record disable "$app" $?
-begin
-occ app:enable "$app" >"$out/reenable.txt" 2>&1
-record reenable "$app" $?
+if [ ! -e "$out/always-enabled" ]; then
+	begin
+	occ app:disable "$app" >"$out/disable.txt" 2>&1
+	record disable "$app" $?
+	begin
+	occ app:enable "$app" >"$out/reenable.txt" 2>&1
+	record reenable "$app" $?
+fi
 
 finish

@@ -218,9 +218,15 @@ serve
 OC_PASS=${user#*:} occ user:add --password-from-env "${user%%:*}" >"$out/user.txt" 2>&1
 
 # An app the server ships is disabled first, so the baseline is the server
-# without it.
+# without it. An app of alwaysEnabled in core/shipped.json the server refuses to
+# disable: the baseline has the release it ships, and the file always-enabled
+# says so.
 if [ -d "$web/apps/$app" ]; then
-	occ app:disable "$app" >"$out/shipped.txt" 2>&1
+	if php -r 'exit(in_array($argv[1], json_decode(file_get_contents($argv[2]), true)["alwaysEnabled"] ?? [], true) ? 0 : 1);' "$app" "$web/core/shipped.json"; then
+		: >"$out/always-enabled"
+	else
+		occ app:disable "$app" >"$out/shipped.txt" 2>&1
+	fi
 fi
 
 [ "$(call MKCOL admin "/remote.php/dav/files/admin/$many")" = 201 ] || stop fixtures
