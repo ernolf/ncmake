@@ -80,13 +80,30 @@ route() {
 		php -r '$o = stream_get_contents(STDIN); foreach (explode("\n", $o) as $l) { $r = json_decode($l, true)[0]["route"] ?? null; if (is_string($r)) { echo $r; exit; } } if (!preg_match("/Path not matched|Method not allowed on this path/", $o)) { echo "?"; }'
 }
 
-# The names of the occ commands, the background jobs as "<id> <class>" and the
-# settings forms as "<admin|personal> <section> <class>", each sorted, so comm
-# names what the app added.
-commands() { occ list --raw 2>/dev/null | cut -d' ' -f1 | sort; }
+# The names of the occ commands into commands.<before|after>, the background
+# jobs as "<id> <class>" into jobs.after and the settings forms as
+# "<admin|personal> <section> <class>", each sorted, so comm names what the app
+# added. listed <list> <occ argument ...> keeps what occ printed beside the
+# list, in <list>.out and <list>.err, and its exit code in <list>.rc. A list occ
+# failed to give is empty: what it printed is the error, on either stream, and
+# runtime-audit.mjs reports it.
+listed() {
+	file=$out/$1
+	shift
+	occ "$@" >"$file.out" 2>"$file.err"
+	rc=$?
+	echo "$rc" >"$file.rc"
+	[ "$rc" -eq 0 ]
+}
+commands() {
+	if listed "commands.$1" list --raw; then
+		cut -d' ' -f1 "$out/commands.$1.out" | sort
+	fi >"$out/commands.$1"
+}
 jobs() {
-	occ background-job:list --limit=100000 --output=json 2>/dev/null \
-		| php -r 'foreach (json_decode(stream_get_contents(STDIN), true) ?? [] as $j) { echo $j["id"], " ", $j["class"], "\n"; }' | sort
+	if listed jobs.after background-job:list --limit=100000 --output=json; then
+		php -r 'foreach (json_decode(stream_get_contents(STDIN), true) ?? [] as $j) { echo $j["id"], " ", $j["class"], "\n"; }' <"$out/jobs.after.out" | sort
+	fi >"$out/jobs.after"
 }
 settings() { runuser -u www-data -- php "$dir/runtime-audit.php" settings 2>/dev/null | sort; }
 
@@ -131,7 +148,7 @@ deps_setup "$out"
 if [ -d "$web/apps/$app" ]; then
 	occ app:disable "$app" >"$out/shipped.txt" 2>&1
 fi
-commands >"$out/commands.before"
+commands before
 settings >"$out/settings.before"
 curl -s --max-time 120 -u "$admin" -H 'OCS-APIRequest: true' -o "$out/capabilities.before.json" 'http://localhost/ocs/v2.php/cloud/capabilities?format=json'
 
@@ -177,17 +194,20 @@ while IFS=$tab read -r name verb as path; do
 	printf '%s\t%s\n' "$name" "$(route "$verb" "$path")" >>"$out/routes.matched"
 done <"$dir/plan"
 
-commands >"$out/commands.after"
-comm -13 "$out/commands.before" "$out/commands.after" | while read -r name; do
-	begin
-	timeout 300 runuser -u www-data -- php "$web/occ" "$name" --help >/dev/null 2>>"$out/commands.err"
-	record command "$name" $?
-done
+commands after
+# Against an empty list from before the app came, every command would be new.
+if [ -s "$out/commands.before" ]; then
+	comm -13 "$out/commands.before" "$out/commands.after" | while read -r name; do
+		begin
+		timeout 300 runuser -u www-data -- php "$web/occ" "$name" --help >/dev/null 2>>"$out/commands.err"
+		record command "$name" $?
+	done
+fi
 
 # The jobs of the app are those of its namespace: occ upgrade adds jobs of the
 # server, and the jobs of an app the server ships are there before it is
 # enabled again.
-jobs >"$out/jobs.after"
+jobs
 while read -r id class; do
 	case $class in
 		"OCA\\$ns\\"*) ;;
