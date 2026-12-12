@@ -246,6 +246,9 @@ while IFS=$tab read -r name verb as path; do
 done <"$dir/plan"
 
 settings >"$out/settings.after"
+# Why the server shows no form of a settings class of info.xml, where it has a
+# reason.
+runuser -u www-data -- php "$dir/runtime-audit.php" settings-unloaded "$app" 2>/dev/null | sort >"$out/settings.unloaded"
 # The forms of an app the server keeps enabled are there before it, so they are
 # those of its namespace.
 if [ -e "$out/always-enabled" ]; then

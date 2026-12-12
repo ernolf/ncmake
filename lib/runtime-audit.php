@@ -7,6 +7,7 @@
 // answer.
 //
 //   runtime-audit.php settings
+//   runtime-audit.php settings-unloaded <app id>
 //   runtime-audit.php commands <app id>
 //
 // Runs as the user of the web server in a container of ncmake-server, with the
@@ -15,6 +16,13 @@
 // the public API. The page of a section is where its forms are built, and the
 // id of a section is in no file of an app that could be read without running
 // it.
+//
+// settings-unloaded prints, per settings class in the info.xml of the app, why
+// settings leaves it out where the server has a reason: "delegation <class>" for
+// a form only for delegation, which the server keeps apart from the settings
+// pages (Nextcloud 33 and later); "hidden <class>" where getSection() returns
+// null, which hides a form; "section <class> <section>" where no section of
+// that id is listed. A class the server cannot build gets no line.
 //
 // commands prints the class of each command in the info.xml of the app that the
 // console leaves out because its isEnabled() returns false. occ registers it
@@ -27,12 +35,13 @@ use OCP\IUserManager;
 use OCP\IUserSession;
 use OCP\Server;
 use OCP\Settings\IManager;
+use OCP\Settings\ISettings;
 use Psr\Container\ContainerExceptionInterface;
 use Symfony\Component\Console\Command\Command;
 
 $mode = $argv[1] ?? '';
-if ($mode !== 'settings' && ($mode !== 'commands' || !isset($argv[2]))) {
-	fwrite(STDERR, "usage: runtime-audit.php settings | commands <app id>\n");
+if ($mode !== 'settings' && (!in_array($mode, ['settings-unloaded', 'commands'], true) || !isset($argv[2]))) {
+	fwrite(STDERR, "usage: runtime-audit.php settings | settings-unloaded <app id> | commands <app id>\n");
 	exit(2);
 }
 
@@ -72,7 +81,55 @@ if ($mode === 'commands') {
 // reading them ends the process without a word.
 Server::get(IUserSession::class)->setUser(Server::get(IUserManager::class)->get('admin'));
 $manager = Server::get(IManager::class);
-foreach (['admin' => $manager->getAdminSections(), 'personal' => $manager->getPersonalSections()] as $kind => $byPriority) {
+$listed = ['admin' => $manager->getAdminSections(), 'personal' => $manager->getPersonalSections()];
+
+if ($mode === 'settings-unloaded') {
+	// The settings manager builds a form as the server container builds it, and
+	// skips one whose section is null. getAdminDelegatedSettings() has each
+	// IDelegatedSettings by its section, of the admin sections and of those for
+	// delegation.
+	$sections = [];
+	foreach ($listed as $kind => $byPriority) {
+		foreach ($byPriority as $list) {
+			foreach ($list as $section) {
+				$sections[$kind][$section->getID()] = true;
+			}
+		}
+	}
+	$delegated = method_exists($manager, 'getAdminDelegatedSettings') ? $manager->getAdminDelegatedSettings() : [];
+	$sections['admin-delegation'] = $delegated;
+	$forDelegation = [];
+	foreach ($delegated as $entry) {
+		foreach ($entry['settings'] as $form) {
+			$forDelegation[get_class($form)] = true;
+		}
+	}
+	$named = Server::get(IAppManager::class)->getAppInfo($argv[2])['settings'] ?? [];
+	foreach (['admin', 'personal', 'admin-delegation'] as $kind) {
+		// Before Nextcloud 33 a single <admin-delegation> stays a string.
+		foreach ((array)($named[$kind] ?? []) as $class) {
+			try {
+				$form = Server::get($class);
+				if (!$form instanceof ISettings) {
+					continue;
+				}
+				$id = $form->getSection();
+			} catch (Throwable) {
+				continue;
+			}
+			if ($kind === 'admin-delegation' && isset($forDelegation[get_class($form)])) {
+				echo 'delegation ', $class, "\n";
+			} elseif ($id === null) {
+				echo 'hidden ', $class, "\n";
+			} elseif (!isset($sections[$kind][$id])) {
+				echo 'section ', $class, ' ', $id, "\n";
+			}
+		}
+	}
+	exit(0);
+}
+
+foreach ($listed as $kind => $byPriority) {
 	foreach ($byPriority as $sections) {
 		foreach ($sections as $section) {
 			$id = $section->getID();
