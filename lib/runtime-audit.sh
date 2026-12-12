@@ -95,9 +95,12 @@ listed() {
 	echo "$rc" >"$file.rc"
 	[ "$rc" -eq 0 ]
 }
+# The list as JSON has the hidden commands too, which the list as text leaves
+# out. It is read from the line that holds it: what the checks of the server
+# find, occ prints on stdout too, before the list.
 commands() {
-	if listed "commands.$1" list --raw; then
-		cut -d' ' -f1 "$out/commands.$1.out" | sort
+	if listed "commands.$1" list --format=json --short; then
+		php -r 'foreach (explode("\n", stream_get_contents(STDIN)) as $l) { $c = json_decode($l, true)["commands"] ?? null; if (is_array($c)) { foreach ($c as $x) { echo $x["name"], "\n"; } exit; } }' <"$out/commands.$1.out" | sort
 	fi >"$out/commands.$1"
 }
 jobs() {
@@ -203,6 +206,9 @@ done <"$dir/plan"
 commands after
 # Against an empty list from before the app came, every command would be new.
 if [ -s "$out/commands.before" ]; then
+	# The console leaves out a command whose isEnabled() returns false, and occ
+	# names it nowhere.
+	runuser -u www-data -- php "$dir/runtime-audit.php" commands "$app" 2>/dev/null | sort >"$out/commands.disabled"
 	comm -13 "$out/commands.before" "$out/commands.after" | while read -r name; do
 		begin
 		timeout 300 runuser -u www-data -- php "$web/occ" "$name" --help >/dev/null 2>>"$out/commands.err"
