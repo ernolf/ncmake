@@ -13,7 +13,8 @@
 # refuses the app for its <php max-version>, and raises it in the copy, so the
 # run shows whether the app runs on that PHP anyway. deps_setup installs the
 # apps make fetched from the App Store for an app that needs another one, and
-# deps_missing names the namespaces of the apps a run lacked.
+# deps_missing names the namespaces of the apps a run lacked. redis_wait waits
+# for the Redis container make starts beside a server where the app needs one.
 
 # db_setup <output directory> [pgsql <user> <password> <database>]
 # Writes db, the database the server runs on; for pgsql also pgsql.txt, the
@@ -60,6 +61,27 @@ db_setup() {
 	rc=$?
 	echo "$rc" >"$setup_dir/pgsql.rc"
 	return "$rc"
+}
+
+# redis_wait <output directory>
+# Where the output directory has redis, the reason the run started a Redis
+# container, the container shares its network, and Redis listens on
+# 127.0.0.1:6379, where the server looks for Redis when config.php names none.
+# A run without it would report what an app that asks for Redis lacks as the
+# fault of the app, so the run waits until Redis answers, at most 30 seconds,
+# and fails where it never did; redis.err then keeps the error of the last try.
+# A run without redis started no Redis and does not wait.
+redis_wait() {
+	[ -f "$1/redis" ] || return 0
+	i=0
+	until php -r '$r = new Redis(); try { exit($r->connect("127.0.0.1", 6379, 1.0) && $r->ping() ? 0 : 1); } catch (Throwable $e) { fwrite(STDERR, $e->getMessage() . "\n"); exit(1); }' 2>"$1/redis.err"; do
+		i=$((i + 1))
+		if [ "$i" -ge 30 ]; then
+			return 1
+		fi
+		sleep 1
+	done
+	rm -f "$1/redis.err"
 }
 
 # php_cap <output directory> <app directory>

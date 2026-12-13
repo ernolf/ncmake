@@ -21,7 +21,8 @@
 # PostgreSQL container make started beside it, and an app whose <php
 # max-version> the server refuses is enabled with it raised; lib/server-setup.sh
 # does both, as for make install-test, and installs the apps make fetched for
-# an app that needs another one.
+# an app that needs another one. It also waits for the Redis container make
+# started beside the server; the run stops where Redis does not answer.
 
 set -u
 # sort and comm have to agree on one order.
@@ -127,6 +128,11 @@ occ status --output=json >"$out/status.json" 2>"$out/status.err"
 # shellcheck disable=SC2086 # the database is the type and its three values
 if ! db_setup "$out" $database; then
 	echo database >"$out/stopped"
+	finish
+fi
+
+if ! redis_wait "$out"; then
+	echo redis >"$out/stopped"
 	finish
 fi
 

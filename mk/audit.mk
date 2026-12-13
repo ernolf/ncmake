@@ -136,7 +136,7 @@ install_libs     = install-test.mjs install-test.sh server-setup.sh server-deps.
 runtime_libs     = runtime-audit.mjs runtime-audit.sh runtime-audit.php server-setup.sh server-deps.mjs route-plan.mjs report-text.mjs
 profile_libs     = profile.mjs profile.sh profile.php route-plan.mjs report-text.mjs
 deps_libs        = deps-audit.mjs built-assets.mjs bundler-config.mjs data.mjs deps-audit.php licences.json lockfile.mjs report-text.mjs scratch-build.mjs data/spdx-licenses.json
-php_audit_libs   = php-audit.mjs php-audit.php data.mjs report-text.mjs data/nextcloud-3rdparty.json data/nextcloud-hooks.json data/nextcloud-ocp.json data/nextcloud-server.json
+php_audit_libs   = php-audit.mjs php-audit.php data.mjs report-text.mjs data/nextcloud-3rdparty.json data/nextcloud-hooks.json data/nextcloud-ocp.json data/nextcloud-server.json data/php-extensions.json
 secrets_libs     = secrets-audit.mjs data.mjs secrets-placeholders.json report-text.mjs data/composer-auth.json data/gitleaks-rules.json
 
 # What the goals on this command line need, handed to the core's analyser library
@@ -290,7 +290,7 @@ server_tags = eol='$(nc_eol)'; master='$(nc_master)'; min='$(nc_min)'; max='$(nc
 # SQLite, and Nextcloud refuses an app whose <database> entries in info.xml do
 # not name the database it runs on. Without entries, or with sqlite among them,
 # the server stays on SQLite; with pgsql among them it runs beside a container of
-# install_pg_image, whose network it shares, so neither publishes a port, and
+# install_pg_image, on the network of Redis, so neither publishes a port, and
 # lib/server-setup.sh installs the server anew on it before the app is
 # copied in. The All-in-One image creates the owner of the database as
 # oc_<POSTGRES_USER> and needs a log level. An app that names neither sqlite nor
@@ -301,21 +301,32 @@ install_pg_user   = nextcloud
 install_pg_pass   = ncmake
 install_pg_name   = nextcloud
 server_db = python3 -c 'import sys, xml.etree.ElementTree as E; d = [(e.text or "").strip() for e in E.parse(sys.argv[1]).getroot().findall("dependencies/database")]; print("sqlite" if not d or "sqlite" in d else "pgsql" if "pgsql" in d else "none", ",".join(d))' '$(1)'
-# $(call server_run,<command>) runs the command in the server image of
-# install_tag, on the database install_db names. The PostgreSQL container goes
-# with its volume when the run ends, whatever its outcome.
-server_run = $(call container_prep,$(install_image):$(install_tag)) && \
-	$(if $(filter pgsql,$(install_db)),$(call container_prep,$(install_pg_image)) && db=ncmake-db-$$$$; \
-	trap '$(container_cli) rm -fv "$$db" >/dev/null 2>&1' EXIT; \
-	$(container_cli) run -d --label ncmake --name "$$db" -e POSTGRES_USER=$(install_pg_user) -e POSTGRES_PASSWORD=$(install_pg_pass) -e POSTGRES_DB=$(install_pg_name) -e AIO_LOG_LEVEL=warn $(install_pg_image) >/dev/null && \
-	$(install_container) --network container:"$$db",$(install_container)) $(install_image):$(install_tag) $(1)
+# $(call server_run,<command>,<run directory>) runs the command in the server
+# image of install_tag, on the database install_db names, and where
+# install_redis says why, beside a Redis container of profile_redis_image, as
+# profile does; the run directory then has redis with the reason. The first
+# container owns the network, and the others join it, so that no container joins
+# one that joined another. The server reaches Redis on 127.0.0.1:6379, where it
+# looks for Redis when config.php names none, and an app that asks the server
+# for Redis finds it there; the caches and the file locking of the server stay
+# where the image has them. The PostgreSQL container goes with its volume when
+# the run ends, whatever its outcome, and Redis goes with it. Redis runs without
+# --rm, so that a run the server stopped for want of it can keep its status and
+# its log in redis.log of the run directory before it goes.
+server_run = $(call container_prep,$(install_image):$(install_tag)) && $(if $(install_redis),$(call container_prep,$(profile_redis_image)) && )\
+	$(if $(filter pgsql,$(install_db)),$(call container_prep,$(install_pg_image)) && )redis=; db=; net=; run=$(2); \
+	trap 'if [ -n "$$redis" ] && [ "$$(cat "$$run/stopped" 2>/dev/null)" = redis ]; then { $(container_cli) ps -a --filter name="$$redis" --format "{{.Status}}"; $(container_cli) logs "$$redis"; } >"$$run/redis.log" 2>&1; fi; [ -z "$$db" ] || $(container_cli) rm -fv "$$db" >/dev/null 2>&1; [ -z "$$redis" ] || $(container_cli) rm -f "$$redis" >/dev/null 2>&1' EXIT; \
+	$(if $(install_redis),redis=ncmake-redis-$$$$ && echo '$(install_redis)' >"$$run/redis" && $(container_cli) run -d --label ncmake --name "$$redis" -e AIO_LOG_LEVEL=warn $(profile_redis_image) >/dev/null && net="--network container:$$redis" && )\
+	$(if $(filter pgsql,$(install_db)),db=ncmake-db-$$$$ && $(container_cli) run -d --label ncmake --name "$$db" $$net -e POSTGRES_USER=$(install_pg_user) -e POSTGRES_PASSWORD=$(install_pg_pass) -e POSTGRES_DB=$(install_pg_name) -e AIO_LOG_LEVEL=warn $(install_pg_image) >/dev/null && net="$${net:---network container:$$db}" && )\
+	$(install_container) $$net $(install_image):$(install_tag) $(1)
 server_db_arg = $(if $(filter pgsql,$(install_db)),pgsql oc_$(install_pg_user) $(install_pg_pass) $(install_pg_name))
 # $(call server_runs,<directory>,<run target>) runs each tag of the shell
-# variable run, on the database of db. Where the server refused the app for its
-# <php max-version> and the app did not enable with it raised either, the
-# server half leaves retry with the minor of max-version, and the tag runs once
-# more on the image of that PHP, <tag>-php<minor>, as ncmake-images publishes
-# one for each PHP minor a major allows.
+# variable run, on the database of db, with Redis where redis says why. Where
+# the server refused the app for its <php max-version> and the app did not
+# enable with it raised either, the server half leaves retry with the minor of
+# max-version, and the tag runs once more on the image of that PHP,
+# <tag>-php<minor>, as ncmake-images publishes one for each PHP minor a major
+# allows.
 # Where the run lacked the app of a namespace an error names, server_deps
 # fetches it from the App Store and the tag runs again with it, up to three
 # times for the apps those apps need in turn.
@@ -323,14 +334,14 @@ server_runs = for t in $$run; do \
 		echo "==> Nextcloud $$t" >&2; round=0; \
 		while :; do \
 			rm -rf $(1)/$$t && mkdir -p $(1)/$$t || exit 1; \
-			$(MAKE) -f $(firstword $(MAKEFILE_LIST)) --no-print-directory $(2) install_tag=$$t install_db=$$db || echo "$$?" >$(1)/$$t/failed; \
+			$(MAKE) -f $(firstword $(MAKEFILE_LIST)) --no-print-directory $(2) install_tag=$$t install_db=$$db install_redis=$$redis || echo "$$?" >$(1)/$$t/failed; \
 			round=$$((round + 1)); \
 			[ "$$round" -le 3 ] && [ -s $(1)/$$t/missing ] && { $(call server_deps,$(1),$(2)) } || break; \
 			echo "==> Nextcloud $$t once more, with the apps it needs" >&2; \
 		done; \
 		if [ -s $(1)/$$t/retry ]; then \
 			p=$$(cat $(1)/$$t/retry); echo "==> Nextcloud $$t on PHP $$p, the max-version of the app" >&2; mkdir -p $(1)/$$t-php$$p; \
-			$(MAKE) -f $(firstword $(MAKEFILE_LIST)) --no-print-directory $(2) install_tag=$$t-php$$p install_db=$$db || echo "$$?" >$(1)/$$t-php$$p/failed; \
+			$(MAKE) -f $(firstword $(MAKEFILE_LIST)) --no-print-directory $(2) install_tag=$$t-php$$p install_db=$$db install_redis=$$redis || echo "$$?" >$(1)/$$t-php$$p/failed; \
 		fi; \
 	done;
 # $(call server_deps,<directory>,<run target>), within server_runs, looks the
@@ -363,12 +374,20 @@ server_deps = d=$(1)/deps/$$t; added=; tab=$$(printf '\t'); mkdir -p $$d || exit
 		printf '%s\t%s\t%s\t%s\n' "$$ns" "$$id" "$$version" "$$state" >>$$d/picked; \
 	done <$$d/pick; \
 	[ -n "$$added" ];
-# The database and the tags the server half runs on, as shell for the start of
-# the loop: it appends db and databases to the range file in the directory and
-# sets run, which stays empty when the app names no database the server offers.
-# $(call server_plan,<directory>,<info.xml>)
+# The database, Redis and the tags the server half runs on, as shell for the
+# start of the loop: it appends db, databases and redis to the range file in the
+# directory and sets run, which stays empty when the app names no database the
+# server offers. redis says why a Redis container runs beside the server: lib
+# where info.xml names redis as <lib>, code where the inventory of php-audit
+# in the JSON it is given has a use of redis, guarded or not, as notify_push
+# makes; empty, and no Redis, otherwise. For a tarball the JSON comes from
+# php-audit on a copy of the unpacked tree, as the code is the tarball's, not
+# the checkout's.
+# $(call server_plan,<directory>,<info.xml>,<php-audit JSON or nothing>)
+server_redis = python3 -c 'import json, sys, xml.etree.ElementTree as E; libs = [(e.text or "").strip().lower() for e in E.parse(sys.argv[1]).getroot().findall("dependencies/lib")]; inv = json.load(open(sys.argv[2], encoding="utf-8"))["inventory"] if sys.argv[2:] else {}; print("lib" if "redis" in libs else "code" if any(e["name"] == "redis" for e in inv.get("extensions", [])) else "")' '$(1)' $(if $(2),'$(2)')
 server_plan = r=$$($(call server_db,$(2))) || exit 1; set -- $$r; db=$$1; \
-	printf 'db=%s\ndatabases=%s\n' "$$db" "$${2:-}" >>$(1)/range; \
+	redis=$$($(call server_redis,$(2),$(3))) || exit 1; \
+	printf 'db=%s\ndatabases=%s\nredis=%s\n' "$$db" "$${2:-}" "$$redis" >>$(1)/range; \
 	run=$$tags; if [ "$$db" = none ]; then run=; echo "==> the app names no database the server offers ($${2:-}); nothing runs" >&2; fi;
 
 # == runtime-audit ==
@@ -711,7 +730,9 @@ php-compat-run:
 # and nothing else. With TARBALL= nothing is staged: the tarball is fetched and
 # unpacked, and the second make installs that tree with the id and the majors of
 # its own info.xml. A checkout of another app is refused, so a run never mixes
-# the tarball of one app with the checkout of another.
+# the tarball of one app with the checkout of another. php-audit, whose
+# inventory says whether the app needs Redis, reads a copy of that tree: it
+# writes build/ where it runs, and the tree is what the server installs.
 install-test: $(if $(or $(TARBALL),$(install_src)),,check-app)
 ifneq ($(TARBALL),)
 	@$(call server_core,install-test)
@@ -731,27 +752,30 @@ ifneq ($(TARBALL),)
 	echo "$$id" | grep -qxE '[a-z][a-z0-9_]*[a-z0-9]' || { echo "ERROR: no valid <id> in appinfo/info.xml of $$src" >&2; exit 1; }; \
 	[ -z '$(app_id)' ] || [ '$(app_id)' = "$$id" ] || { echo "ERROR: $$src is the app $$id, the checkout here is $(app_id)" >&2; exit 1; }; \
 	[ "$$min" != - ] || min=; [ "$$max" != - ] || max=; \
+	mkdir -p $$dir/audit && cp -a "$$tree" $$dir/audit/$$id || exit 1; \
+	$(MAKE) -C $$dir/audit/$$id -f $(abspath $(firstword $(MAKEFILE_LIST))) --no-print-directory php-audit TARBALL= ARGS= JSON= >/dev/null || exit 1; \
 	$(MAKE) -f $(firstword $(MAKEFILE_LIST)) --no-print-directory install-test TARBALL= install_tarball='$(TARBALL)' \
-		install_src="$$tree" install_source=tarball app_id="$$id" nc_min="$$min" nc_max="$$max"
+		install_src="$$tree" install_source=tarball app_id="$$id" nc_min="$$min" nc_max="$$max" install_audit=$$dir/audit/$$id/build/reports/php-audit.json
 else
 	$(if $(install_src),,@$(MAKE) -f $(firstword $(MAKEFILE_LIST)) --no-print-directory stage build_skip=install-test >&2)
 	@$(audit_core)
 	@$(call server_core,install-test)
 	@$(call ncmake_lib_need,$(install_libs))
+	$(if $(install_src),,@$(MAKE) -f $(firstword $(MAKEFILE_LIST)) --no-print-directory php-audit ARGS= JSON= >/dev/null || exit 1)
 	@$(server_tags) \
 	echo "==> install-test on Nextcloud $${tags:-none} (RUNTIME=$(RUNTIME))" >&2; \
 	rm -rf $(install_dir) && mkdir -p $(install_dir) || exit 1; \
 	printf 'min=%s\nmax=%s\nfirst=%s\nmaster=%s\ntags=%s\nsource=%s\nsrc=%s\ntarball=%s\nphpunit=%s\ncoverage=%s\n' "$$min" "$$max" "$$first" "$$master" "$$tags" '$(install_source)' '$(install_src)' '$(notdir $(install_tarball))' '$(install_phpunit)' '$(filter 1,$(COVERAGE))' >$(install_dir)/range; \
 	cp "$(ncmake_lib_dir)/install-test.sh" "$(ncmake_lib_dir)/data/tool-configs.json" $(install_dir)/ || exit 1; \
 	cp "$(ncmake_lib_dir)/server-setup.sh" $(install_dir)/ || exit 1; \
-	$(call server_plan,$(install_dir),$(or $(install_src),build/stage/$(app_id))/appinfo/info.xml) \
+	$(call server_plan,$(install_dir),$(or $(install_src),build/stage/$(app_id))/appinfo/info.xml,$(if $(install_src),$(install_audit),build/reports/php-audit.json)) \
 	$(if $(install_phpunit),$(install_phpunit_prep)) \
 	$(call server_runs,$(install_dir),install-test-run) \
 	$(ncmake_lib_read_run) '$(call ncmake_lib_guard,install-test) INSTALL_TEST_CMDLINE="$(install_cmdline)" node $(ncmake_lib_path)/install-test.mjs $(ARGS) $(ncmake_json_arg)'
 endif
 
 install-test-run:
-	@$(call server_run,sh $(install_dir)/install-test.sh '$(app_id)' $(install_dir)/$(install_tag) '$(or $(install_src),build/stage/$(app_id))' '$(if $(install_phpunit),$(install_tests))' '$(filter 1,$(COVERAGE))' '$(server_db_arg)')
+	@$(call server_run,sh $(install_dir)/install-test.sh '$(app_id)' $(install_dir)/$(install_tag) '$(or $(install_src),build/stage/$(app_id))' '$(if $(install_phpunit),$(install_tests))' '$(filter 1,$(COVERAGE))' '$(server_db_arg)',$(install_dir)/$(install_tag))
 
 # php-audit runs first: its inventory, build/reports/php-audit.json, is what the
 # plan and the analyser read. Its own report is not printed here, and the
@@ -768,12 +792,12 @@ runtime-audit: check-app
 	printf 'min=%s\nmax=%s\nfirst=%s\nmaster=%s\ntags=%s\n' "$$min" "$$max" "$$first" "$$master" "$$tags" >$(runtime_dir)/range; \
 	cp "$(ncmake_lib_dir)/runtime-audit.sh" "$(ncmake_lib_dir)/runtime-audit.php" "$(ncmake_lib_dir)/server-setup.sh" $(runtime_dir)/ || exit 1; \
 	$(ncmake_lib_read_run) '$(call ncmake_lib_guard,runtime-audit) RUNTIME_AUDIT_PARAMS="$(runtime_params)" node $(ncmake_lib_path)/runtime-audit.mjs --plan' || exit 1; \
-	$(call server_plan,$(runtime_dir),build/stage/$(app_id)/appinfo/info.xml) \
+	$(call server_plan,$(runtime_dir),build/stage/$(app_id)/appinfo/info.xml,build/reports/php-audit.json) \
 	$(call server_runs,$(runtime_dir),runtime-audit-run) \
 	$(ncmake_lib_read_run) '$(call ncmake_lib_guard,runtime-audit) RUNTIME_AUDIT_CMDLINE="$(runtime_cmdline)" RUNTIME_AUDIT_PARAMS="$(runtime_params)" node $(ncmake_lib_path)/runtime-audit.mjs $(ARGS) $(ncmake_json_arg)'
 
 runtime-audit-run:
-	@$(call server_run,sh $(runtime_dir)/runtime-audit.sh '$(app_id)' $(runtime_dir)/$(install_tag) '$(server_db_arg)')
+	@$(call server_run,sh $(runtime_dir)/runtime-audit.sh '$(app_id)' $(runtime_dir)/$(install_tag) '$(server_db_arg)',$(runtime_dir)/$(install_tag))
 
 # php-audit runs first, as for runtime-audit: its routes are the requests of the
 # app. The previous release is unpacked into build/profile/previous on the host,
@@ -1126,7 +1150,8 @@ starts the same servers as make install-test: the lowest and the highest
 major the app declares that an image exists for, NC=all every major in
 between as well, each from $(install_image), on the database,
 with the PHP cap of the app and with the apps it needs from the App Store as
-make install-test treats them.
+make install-test treats them, each beside a Redis container where the app
+needs Redis, as make install-test decides it.
 On each the staged app is enabled at log level 0, with occ upgrade where
 a newer release of an app the server ships asks for it, and then:
   every route is requested once without credentials and once as a user, or
@@ -1143,7 +1168,7 @@ a newer release of an app the server ships asks for it, and then:
 
   [!] the PHP of the server is above <php max-version> of the app, with what
       the app did with the cap raised and on the PHP it declares
-  [!] the server cannot be installed on PostgreSQL
+  [!] the server cannot be installed on PostgreSQL, or does not reach Redis
   [!] occ app:enable fails, or the occ upgrade it asks for
   [!] a route of the inventory is not in occ router:list
   [!] a route answers with a server error, or the server cannot build its
@@ -1307,6 +1332,18 @@ each server runs beside a container of $(install_pg_image)
 and is installed anew on it before the app comes. An app
 that names neither sqlite nor pgsql is not installed.
 
+Where the app needs Redis, each server runs beside a Redis container of
+$(profile_redis_image)
+as well, whose network it shares, as for make profile: an app that asks the
+server for Redis finds it on 127.0.0.1:6379, where the server looks for it
+when config.php names none. Its caches and its file locking stay where the
+image has them. The app needs Redis where appinfo/info.xml names
+<lib>redis</lib>, or where the inventory of make php-audit, which runs first,
+has a use of the extension redis, guarded or not. The range file of
+build/install-test says which, redis=lib or redis=code, and is empty where no
+Redis runs. With TARBALL= php-audit reads a copy of the unpacked tarball, in
+build/install-tarball/audit, not the checkout.
+
 On each server the app is copied into custom_apps and enabled with
 occ app:enable. Then the server answers requests to the login page, the
 dashboard, the files app, the user and admin settings, the page of the app,
@@ -1326,7 +1363,7 @@ missing app causes is reported in one finding, not on its own. The list of
 apps comes from the App Store module (make dev-init).
   [!] the PHP of the server is above <php max-version> of the app, with what
       the app did with the cap raised and on the PHP it declares
-  [!] the server cannot be installed on PostgreSQL
+  [!] the server cannot be installed on PostgreSQL, or does not reach Redis
   [!] occ app:enable fails, or the app is not enabled afterwards
   [!] a request is answered with a server error (5xx)
   [!] cron.php fails
@@ -1545,7 +1582,9 @@ what info.xml names and the background jobs with their kind, interval and
 time sensitivity. And every endpoint the app adds to a server: the routes of
 appinfo/routes.php and of the route attributes with verb, path, controller
 method, access attributes and OpenAPI scope, the DAV plugins and the
-capabilities. And it reports findings:
+capabilities. And the PHP extensions the code uses beyond those every
+maintained server has, optional where every use is guarded. And it reports
+findings:
 
   class loading    no composer/autoload.php, an autoloader without a class
                    map or beyond level 1, one that does not map the app
@@ -1555,6 +1594,14 @@ capabilities. And it reports findings:
                    loads, psr-0
   dependencies     a package in vendor/ that the server ships as well, and
                    development tools in require-dev of the root
+  PHP extensions   an extension not every maintained server has that the
+                   code uses unguarded, without a <lib> in info.xml, or
+                   without ext-<name> in composer.json. A use is guarded
+                   where the same file asks extension_loaded(),
+                   class_exists() or function_exists() first, or where a
+                   try that catches Error or Throwable is around it: the
+                   extension is then optional, as Memcached, LDAP or
+                   Imagick usually are, and no finding
   public API       OC\ and OC_ classes and OC::$$server, a class that
                    implements what the API marks Consumable, a class,
                    method or constant of the API, or a method of it the app
@@ -1591,7 +1638,11 @@ capabilities. And it reports findings:
 What the server has in which major is not written into ncmake: it is the
 package nextcloud/ocp and composer.lock of nextcloud/3rdparty per major, kept
 in data/ of ncmake, and so is the list of apps whose routes may state their
-root, from the route parser of nextcloud/server. A finding that depends on a major is held against the
+root, from the route parser of nextcloud/server, the PHP extensions every
+server has, from its composer.json and the admin manual, and the extension
+each class and function of PHP belongs to, from JetBrains/phpstorm-stubs. A
+class or a function 3rdparty/ declares as a polyfill is no use of the
+extension. A finding that depends on a major is held against the
 range info.xml declares, so "the last major that has it" is read, not known.
 The findings on a use of the public API over the majors carry uses in the
 JSON: for each place the symbol, the first and the last major that have it

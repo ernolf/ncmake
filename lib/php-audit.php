@@ -25,6 +25,9 @@
 //                method it stands in, the type of what it is called on where
 //                the file states it, and for a call on the result of another
 //                call the name and the receiver of that one
+//     statics    [line, class, method] of every static call on a named class
+//     tries      [line, line of the first catch] of every try that catches
+//                Throwable or Error
 //     returns    in appinfo/ only: what the file returns, the way appinfo/routes.php
 //                returns its routes, and under items the line of each entry of
 //                its lists
@@ -88,6 +91,8 @@ final class Facts extends NodeVisitorAbstract
 	public array $funcs = [];
 	public array $ocserver = [];
 	public array $calls = [];
+	public array $statics = [];
+	public array $tries = [];
 	public array $consts = [];
 	public array $registered = [];
 	public array $migrations = [];
@@ -525,6 +530,17 @@ final class Facts extends NodeVisitorAbstract
 			}
 		} elseif ($node instanceof Expr\ConstFetch) {
 			$node->name->setAttribute('noClass', true);
+		} elseif ($node instanceof Stmt\TryCatch && $node->catches) {
+			// A class or a function of an extension that is not loaded throws an
+			// Error, which only a catch of Error or Throwable stops.
+			foreach ($node->catches as $catch) {
+				foreach ($catch->types as $type) {
+					if (in_array($type->toLowerString(), ['error', 'throwable'], true)) {
+						$this->tries[] = [$line, $node->catches[0]->getStartLine()];
+						break 2;
+					}
+				}
+			}
 		} elseif ($node instanceof Expr\New_) {
 			if ($node->class instanceof Name) {
 				$class = $this->className($node->class);
@@ -567,6 +583,14 @@ final class Facts extends NodeVisitorAbstract
 			}
 			$this->calls[] = [$line, $this->currentClass(), $this->currentMethod(), $node->name->name,
 				$this->typeOf($on), $innerName, $innerType, $this->arguments($node->args)];
+			// A static call loads its class, as new does; a call on an object only
+			// uses one that something else made.
+			if ($node instanceof Expr\StaticCall && $on instanceof Name) {
+				$class = $this->className($on);
+				if ($class !== null) {
+					$this->statics[] = [$line, $class, $node->name->name];
+				}
+			}
 			if ($node->name->name === 'registerRoutes' && isset($node->args[1]) && $node->args[1] instanceof Node\Arg) {
 				$this->registered[] = [$line, $this->value($node->args[1]->value), $this->itemLines($node->args[1]->value)];
 			}
@@ -713,6 +737,8 @@ foreach ($files as $path) {
 		'funcs' => $facts->funcs,
 		'ocserver' => $facts->ocserver,
 		'calls' => $facts->calls,
+		'statics' => $facts->statics,
+		'tries' => $facts->tries,
 		'consts' => $facts->consts,
 		'registered' => $facts->registered,
 		'migrations' => $facts->migrations,
