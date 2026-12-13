@@ -20,6 +20,11 @@
 #               that branch states as ext-*: what a server of that major cannot
 #               run without. A branch whose composer.json states none is left
 #               out.
+#   manual_extensions  per major, the PHP modules lowercase that the list
+#               "Required PHP Modules" of the admin manual, on the branch of
+#               nextcloud/documentation of the same name, says must be installed:
+#               it names filter as well, which composer.json does not. A branch
+#               without that list is left out.
 #   root_urls   per major, the apps of rootUrlApps in the route parser of that
 #               branch: the only ones whose routes outside OCS may state a root
 #               other than /apps/<id>. A branch whose route parser has no such
@@ -73,6 +78,9 @@ REPO = 'https://github.com/nextcloud/server'
 RAW = 'https://raw.githubusercontent.com/nextcloud/server'
 WIKI = 'https://github.com/nextcloud/server.wiki.git'
 SCHEDULE = 'https://raw.githubusercontent.com/wiki/nextcloud/server/Maintenance-and-Release-Schedule.md'
+DOCS = 'https://github.com/nextcloud/documentation'
+DOCS_RAW = 'https://raw.githubusercontent.com/nextcloud/documentation'
+MANUAL = 'admin_manual/installation/php_configuration.rst'
 
 # The route parser moved once; the first file of a branch that has the list is read.
 ROUTING = ('lib/private/AppFramework/Routing/RouteParser.php', 'lib/private/AppFramework/Routing/RouteConfig.php')
@@ -115,6 +123,13 @@ def php_range(text):
 def extensions(text):
     require = json.loads(text).get('require') or {}
     return sorted(k[len('ext-'):].lower() for k in require if k.lower().startswith('ext-'))
+
+
+def manual_modules(text):
+    """The modules of the bullet list in the section Required PHP Modules, which
+    ends at the over-line of the next heading."""
+    m = re.search(r'^Required PHP Modules\r?\n-+\r?\n(.*?)^-{3,}\r?$', text, re.M | re.S)
+    return sorted({name.lower() for name in re.findall(r'^- `([^`]+)`', m.group(1), re.M)}) if m else []
 
 
 def root_url_apps(text):
@@ -279,6 +294,9 @@ def main():
     branches = {}
     ext = {}
     ext_from = {}
+    docs = {ref[len('refs/heads/'):]: sha for sha, ref in common.ls_remote(DOCS + '.git', 'master', 'stable*')}
+    manual = {}
+    manual_from = {}
     roots = {}
     roots_from = {}
     rules = {}
@@ -294,6 +312,11 @@ def main():
         if exts:
             ext[str(major)] = exts
             ext_from[str(major)] = '%s/blob/%s/composer.json' % (REPO, heads[branch])
+        if branch in docs:
+            modules = manual_modules(common.fetch('%s/%s/%s' % (DOCS_RAW, docs[branch], MANUAL), missing_ok=True) or '')
+            if modules:
+                manual[str(major)] = modules
+                manual_from[str(major)] = '%s/blob/%s/%s' % (DOCS, docs[branch], MANUAL)
         for file in ROUTING:
             apps = root_url_apps(common.fetch('%s/%s/%s' % (RAW, heads[branch], file), missing_ok=True) or '')
             if apps:
@@ -335,11 +358,14 @@ def main():
         'eol': max(eol),
         'php': php,
         'extensions': ext,
+        'manual_extensions': manual,
         'root_urls': roots,
         'migrations': {'rules': rules, **defaults},
     }
     if not (values['eol'] < maintained[0] <= values['newest'] < master):
-        sys.exit('ERROR: the sources disagree: %r' % {k: v for k, v in values.items() if k not in ('php', 'extensions', 'root_urls', 'migrations')})
+        sys.exit('ERROR: the sources disagree: %r' % {k: v for k, v in values.items() if k not in ('php', 'extensions', 'manual_extensions', 'root_urls', 'migrations')})
+    if not all(str(m) in manual for m in maintained):
+        sys.exit('ERROR: %s of %s lists no Required PHP Modules for a maintained major; has its layout changed?' % (MANUAL, DOCS))
     missing = unpublished(php, values['eol'], master)
     if missing:
         sys.exit('ERROR: %s %s not published yet, so data/nextcloud-server.json stays as it was. '
@@ -351,6 +377,7 @@ def main():
         'schedule': '%s/wiki/Maintenance-and-Release-Schedule/%s' % (REPO, wiki_sha),
         'php': {k: '%s/blob/%s/lib/versioncheck.php' % (REPO, b['commit']) for k, b in branches.items()},
         'extensions': ext_from,
+        'manual_extensions': manual_from,
         'root_urls': roots_from,
         'migrations': {'rules': rules_from, **defaults_from},
     }
