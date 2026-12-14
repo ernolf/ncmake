@@ -4,7 +4,7 @@
 #
 # retry.sh - the one retry of every network call of ncmake.
 #
-#   retry.sh [--fail-offline] [--missing-ok] <command> [<argument> ...]
+#   retry.sh [--fail-offline] [--missing-ok] [--when <ERE>] <command> [<argument> ...]
 #
 # Runs the command until it succeeds, at most RETRY_MAX times (default 30) and
 # RETRY_PAUSE seconds apart (default 10), and ends with the exit code of the last
@@ -24,24 +24,37 @@
 #                   makefiles, which must not keep an offline host waiting
 #   --missing-ok    an HTTP 404 of curl is no error: retry.sh ends with 0 and
 #                   prints nothing
+#   --when <ERE>    for a command other than curl that does far more than the
+#                   network, a build: a failure is tried again only where the
+#                   output of the try has a line the extended regular expression
+#                   matches, the message of a lost connection; any other failure
+#                   ends at once, with its exit code and nothing added, since the
+#                   command has said why. stderr is joined to stdout, and each try
+#                   is shown as it runs.
 #
 # The output of a try reaches stdout only when the try succeeded or was the last,
 # so a caller that reads it never gets part of a failed try in front of the
-# answer. A command that reads stdin cannot be repeated; none must run here.
+# answer; with --when, each try reaches it, and the WARNING of the next try follows
+# the failed one. A command that reads stdin cannot be repeated; none must run here.
 
 set -u
 
+usage() { echo "usage: retry.sh [--fail-offline] [--missing-ok] [--when <ERE>] <command> [<argument> ...]" >&2; exit 2; }
+
 offline=
 missing=
+when=
 while [ $# -gt 0 ]; do
 	case $1 in
 		--fail-offline) offline=1 ;;
 		--missing-ok) missing=1 ;;
+		# make build finds the option by the text when=$2 of this line.
+		--when) [ $# -gt 1 ] && [ -n "$2" ] || usage; when=$2; shift ;;
 		*) break ;;
 	esac
 	shift
 done
-[ $# -gt 0 ] || { echo "usage: retry.sh [--fail-offline] [--missing-ok] <command> [<argument> ...]" >&2; exit 2; }
+[ $# -gt 0 ] || usage
 
 max=${RETRY_MAX:-30}
 pause=${RETRY_PAUSE:-10}
@@ -70,6 +83,8 @@ case ${1##*/} in
 		;;
 esac
 
+[ -z "$curl" ] || [ -z "$when" ] || usage
+
 out=
 err=
 trap 'rm -f ${out:+"$out"} ${err:+"$err"}' EXIT
@@ -83,11 +98,18 @@ n=1
 while :; do
 	if [ -n "$curl" ]; then
 		"$@" >"$out" 2>"$err"
+		rc=$?
+	elif [ -n "$when" ]; then
+		# tee shows the try as it runs; the exit code of the command, which the
+		# pipe would lose, goes through the file of stderr, unused in this mode.
+		{ "$@" 2>&1; echo $? >"$err"; } | tee "$out"
+		rc=$(cat "$err")
+		[ -n "$rc" ] || rc=1
 	else
 		"$@" >"$out"
+		rc=$?
 	fi
-	rc=$?
-	[ $rc -ne 0 ] || { cat "$out"; [ -z "$curl" ] || cat "$err" >&2; exit 0; }
+	[ $rc -ne 0 ] || { [ -n "$when" ] || cat "$out"; [ -z "$curl" ] || cat "$err" >&2; exit 0; }
 	again=
 	status=
 	if [ -n "$curl" ]; then
@@ -106,12 +128,15 @@ while :; do
 				;;
 		esac
 		cat "$err" >&2
+	elif [ -n "$when" ]; then
+		grep -Eq -- "$when" "$out" || exit $rc
+		again=1
 	else
 		case $rc in 126|127) ;; *) again=1 ;; esac
 	fi
 	why="exit $rc${status:+, HTTP $status}"
 	if [ -z "$again" ] || [ $n -ge $max ]; then
-		cat "$out"
+		[ -n "$when" ] || cat "$out"
 		if [ $n -gt 1 ]; then
 			echo "ERROR: $name failed $n times ($why)." >&2
 		else

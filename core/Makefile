@@ -386,9 +386,13 @@ app_rel   := $(if $(app_top),$(patsubst $(app_top)/%,%,$(filter $(app_top)/%,$(C
 app_path   = /app$(if $(app_rel),/$(app_rel))
 app_mount  = -v "$(if $(app_rel),$(app_top),$(CURDIR))":/app -w $(app_path)
 
+# container_try stands in front of each container run, and of the shell of
+# RUNTIME=bare. It is empty; the build sets it to retry.sh with --when (see build).
+container_try =
+
 ifeq ($(RUNTIME),bare)
-  php_run   = sh -lc
-  node_run  = sh -lc
+  php_run   = $(container_try) sh -lc
+  node_run  = $(container_try) sh -lc
   reuse_run = reuse
 else ifeq ($(RUNTIME),none)
   php_run   = $(no_runtime)
@@ -396,14 +400,14 @@ else ifeq ($(RUNTIME),none)
   reuse_run = $(no_runtime)
 else ifeq ($(RUNTIME),podman)
   container_cli = podman
-  container     = podman run --rm --label ncmake $(app_mount)
+  container     = $(container_try) podman run --rm --label ncmake $(app_mount)
 else ifeq ($(RUNTIME),docker-rootless)
   container_cli = docker
-  container     = docker run --rm --label ncmake $(app_mount)
+  container     = $(container_try) docker run --rm --label ncmake $(app_mount)
 else ifeq ($(RUNTIME),docker)
   container_cli  = docker
   container_user = $(shell id -u):$(shell id -g)
-  container_root = docker run --rm --label ncmake $(app_mount)
+  container_root = $(container_try) docker run --rm --label ncmake $(app_mount)
   container      = $(container_root) --user $(container_user)
 else
   $(error Unknown RUNTIME '$(RUNTIME)'. Use: podman | docker | docker-rootless | bare)
@@ -2181,21 +2185,24 @@ stable-branch: check-app
 # requirement after it. The fields npm puts before its message (code, path,
 # command, ...) and the warnings of a nested npm are passed over, and quoted only
 # when no other line has the form of an error. Where no line has that form,
-# nothing is added.
+# nothing is added. Where retry.sh tried the step again after a lost connection,
+# only the output after its last WARNING counts.
 define build_error_awk
 function trim(s) { gsub(/[ \t]+/, " ", s); sub(/^ /, "", s); sub(/ $$/, "", s); return s }
 { gsub(/\033\[[0-9;]*[A-Za-z]/, ""); sub(/\r$$/, "") }
+/^WARNING: .* failed \(exit [0-9]+\); try [0-9]+ of [0-9]+ in [0-9]+ seconds\.$$/ { head = ""; meta = ""; res = ""; next }
+res != "" { next }
 head != "" && / is locked to version .* an update of this package was not requested\.$$/ { next }
-head != "" { if (NF) { print substr(head " " trim($$0), 1, 300); found = 1; exit } next }
+head != "" { if (NF) res = substr(head " " trim($$0), 1, 300); next }
 /^npm (error|ERR!) / || /^ERROR/ || /^error / || /\[ERROR\]/ || /ERR_PNPM_/ || /error TS[0-9]+:/ ||
 	/^(\[[^ ]+\] )?[A-Za-z]*Error: / || /: (command )?not found$$/ || /^ *Problem [0-9]+ *$$/ || /^- Required package / ||
 	/^ *\[[^ ]*(Exception|Error)\] *$$/ || /^In [^ ]+ line [0-9]+:$$/ || /^Script .* returned with error code [0-9]+$$/ {
 	line = trim($$0)
 	if (line ~ /^npm (error|ERR!) ((code|errno|syscall|path|cwd|signal|command)( |$$)|npm (warn|WARN) )/) { if (meta == "") meta = line; next }
 	if (line ~ /:$$/ || line ~ /^Problem [0-9]+$$/ || line ~ /^\[.*\]$$/ || line ~ /^ERROR in /) { head = line; next }
-	print substr(line, 1, 300); found = 1; exit
+	res = substr(line, 1, 300); next
 }
-END { if (!found && head != "") print substr(head, 1, 300); else if (!found && meta != "") print substr(meta, 1, 300) }
+END { if (res != "") print res; else if (head != "") print substr(head, 1, 300); else if (meta != "") print substr(meta, 1, 300) }
 endef
 export build_error_awk
 build_logged = { $(2); echo $$? >"$$d/rc"; } 2>&1 | tee "$$d/log"; \
@@ -2277,6 +2284,12 @@ export composer_scope_tool
 # A script that composer_scope_tool names runs after the install; where it names
 # more than one, the build stops and names them, because which one an app's
 # release runs is not in its files.
+# A step that fails on a lost connection, while composer or the package manager
+# fetches, runs again through retry.sh on its terms; build_net_errors are the
+# messages of such a failure, and any other failure ends the build at once. A
+# cached retry.sh from before --when lacks the option, and the step runs once.
+build_net_errors = curl error (7|35|52|56) while downloading|ECONNRESET
+build: container_try = $(if $(ncmake_retry_sh),$(if $(shell grep -lF 'when=$$2' "$(ncmake_retry_path)" 2>/dev/null),sh "$(ncmake_retry_path)" --when '$(build_net_errors)'))
 build: PHP := min
 build: check-app
 	@echo "==> Building via RUNTIME=$(RUNTIME)"
