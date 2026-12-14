@@ -17,7 +17,8 @@
 //     refs       per class name the file uses, the first line that does; the
 //                OC of OC::$server is in ocserver only
 //     news       [line, class, arguments] of every new <class>
-//     funcs      [line, function, arguments] of every call of a named function
+//     funcs      [line, function, arguments, class, method] of every call of a
+//                named function, with the class and the method it stands in
 //     ocserver   the lines that read OC::$server
 //     consts     [line, class, name] of every class constant read by name
 //     calls      [line, class, method, name, receiver, inner name, inner
@@ -526,7 +527,7 @@ final class Facts extends NodeVisitorAbstract
 			if ($node->name instanceof Name) {
 				// The name of a function is no class name.
 				$node->name->setAttribute('noClass', true);
-				$this->funcs[] = [$line, $node->name->toLowerString(), $this->arguments($node->args)];
+				$this->funcs[] = [$line, $node->name->toLowerString(), $this->arguments($node->args), $this->currentClass(), $this->currentMethod()];
 			}
 		} elseif ($node instanceof Expr\ConstFetch) {
 			$node->name->setAttribute('noClass', true);
