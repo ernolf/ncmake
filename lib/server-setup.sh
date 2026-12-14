@@ -154,8 +154,11 @@ deps_setup() {
 # occ output of the run, but those of PHPUnit and of the install on pgsql, and
 # the entries of level 3 or higher in nextcloud.log, with the messages of their
 # exceptions and not their traces, which name every class on the way.
+# The files are read line by line: the log of a run at level 0 can be larger
+# than the memory PHP may take. Where PHP fails, missing.err has its error and
+# the exit code, and missing is not written.
 deps_missing() {
-	occ app:list --output=json 2>/dev/null | php -r '
+	occ app:list --output=json 2>/dev/null | php -d display_errors=stderr -d log_errors=0 -r '
 		$b = preg_quote(chr(92), "/");
 		$web = $argv[3];
 		$have = [];
@@ -171,26 +174,38 @@ deps_missing() {
 			}
 		}
 		$have = array_map("strtolower", $have);
-		$texts = [];
-		foreach (glob($argv[1] . "/*.txt") as $f) {
-			if (strpos(basename($f), "phpunit") !== 0 && basename($f) !== "pgsql.txt") $texts = array_merge($texts, file($f) ?: []);
-		}
-		foreach (@file($argv[1] . "/nextcloud.log") ?: [] as $l) {
-			$e = json_decode($l, true);
-			if (!is_array($e) || ($e["level"] ?? 0) < 3) continue;
-			$t = is_string($e["message"] ?? null) ? $e["message"] : "";
-			for ($ex = $e["exception"] ?? null; is_array($ex); $ex = $ex["Previous"] ?? null) $t .= " " . ($ex["Message"] ?? "");
-			$texts[] = $t;
-		}
+		$error = "/not found|does not exist|could not resolve/i";
 		$missing = [];
-		foreach ($texts as $t) {
-			if (!preg_match("/not found|does not exist|could not resolve/i", $t)) continue;
+		$take = function ($t) use ($b, $have, $error, &$missing) {
+			if (!preg_match($error, $t)) return;
 			preg_match_all("/OCA(?:$b)+([A-Za-z_][A-Za-z0-9_]*)$b/", $t, $m);
 			foreach ($m[1] as $ns) {
 				if (!in_array(strtolower($ns), $have, true)) $missing[strtolower($ns)] = $ns;
 			}
+		};
+		foreach (glob($argv[1] . "/*.txt") as $f) {
+			if (strpos(basename($f), "phpunit") === 0 || basename($f) === "pgsql.txt" || !($h = fopen($f, "r"))) continue;
+			while (($l = fgets($h)) !== false) $take($l);
+			fclose($h);
+		}
+		$h = @fopen($argv[1] . "/nextcloud.log", "r");
+		while ($h && ($l = fgets($h)) !== false) {
+			// The raw line holds the message, so a line without an error is not decoded.
+			if (!preg_match($error, $l)) continue;
+			$e = json_decode($l, true);
+			if (!is_array($e) || ($e["level"] ?? 0) < 3) continue;
+			$t = is_string($e["message"] ?? null) ? $e["message"] : "";
+			for ($ex = $e["exception"] ?? null; is_array($ex); $ex = $ex["Previous"] ?? null) $t .= " " . ($ex["Message"] ?? "");
+			$take($t);
 		}
 		ksort($missing);
 		foreach ($missing as $ns) echo $ns, "\n";
-	' -- "$1" "$2" "$web" >"$1/missing"
+	' -- "$1" "$2" "$web" >"$1/missing.new" 2>"$1/missing.err"
+	rc=$?
+	if [ "$rc" -eq 0 ]; then
+		mv "$1/missing.new" "$1/missing" && rm -f "$1/missing.err"
+	else
+		echo "exit code $rc" >>"$1/missing.err"
+		rm -f "$1/missing.new"
+	fi
 }
