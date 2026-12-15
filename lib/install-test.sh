@@ -19,7 +19,7 @@
 # the test bootstraps of apps expect it, and the app's PHPUnit suite runs
 # against the same server. That happens after nextcloud.log is copied, so what
 # the tests log does not count as a finding of the install. A coverage of 1
-# runs it with pcov switched on.
+# runs it with pcov switched on, any other with --no-coverage.
 #
 # A database of "pgsql <user> <password> <name>" moves the server onto the
 # PostgreSQL container make started beside it, and an app whose <php
@@ -168,6 +168,11 @@ if [ -n "$tests" ]; then
 		set -- "$@" "$bin" -c "$config" --log-junit "$report/junit.xml"
 		if [ "$coverage" = 1 ]; then
 			set -- "$@" --coverage-clover "$report/coverage.xml" --coverage-html "$report/coverage"
+		else
+			# Without pcov a <coverage> report of the configuration only yields
+			# the warning "No code coverage driver available", and PHPUnit exits 1
+			# on its own warnings by default (failOnPhpunitWarning, 10.5.47 on).
+			set -- "$@" --no-coverage
 		fi
 		(cd "$web/custom_apps/$app" && runuser -u www-data -- php "$@") >"$out/phpunit.txt" 2>&1
 		echo $? >"$out/phpunit.rc"
