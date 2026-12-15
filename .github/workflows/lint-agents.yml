@@ -1,0 +1,83 @@
+# SPDX-FileCopyrightText: 2026 [ernolf] Raphael Gradenwitz <raphael.gradenwitz@googlemail.com>
+# SPDX-License-Identifier: MIT
+#
+# Generic linter of the files for coding agents: AGENTS.md, CLAUDE.md,
+# GEMINI.md, the instructions, prompts and rules of GitHub Copilot, Cursor,
+# Windsurf, Cline and Kiro, everything below .agents/ and .claude/, and every
+# skill.
+# https://github.com/ernolf/ncmake
+#
+# The job runs make lint-agents of the ncmake lint module, the same target a
+# maintainer runs locally, so both give the same result: the files it collects,
+# the rules and the markdownlint-cli2 version, which data/tools.json of ncmake
+# names, live in that module only. lint-markdown leaves these files out. The
+# ncmake bootstrap is fetched into the runner's temp directory, so the
+# repository needs none of its own. Only the step that fetches the ncmake
+# modules sees a token.
+#
+# A skill that the Agent Skills specification and its validator skills-ref
+# reject, a relative link that leads to no file of the checkout and a stub in
+# .claude/skills/ whose frontmatter differs from the skill in .agents/skills/
+# fail the job. A recommendation of the specification and the markdownlint
+# rules that change what a reader takes from the text are reported and pass.
+#
+# A repository without such files passes instead of failing, so the workflow
+# can be installed anywhere without becoming a permanent red cross. The report
+# goes to the job summary.
+
+name: Lint agents
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-agents-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  NCMAKE_BOOTSTRAP: https://raw.githubusercontent.com/ernolf/ncmake/main/bootstrap/GNUmakefile
+
+jobs:
+  lint-agents:
+    name: lint-agents
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch ncmake
+        env:
+          # make dev-init lists the ncmake modules through the GitHub API, which
+          # answers an anonymous call from a shared hosted runner with 403 every
+          # so often.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # curl's own retry, on the terms of the retry script of ncmake, which
+          # is not there yet: 30 tries, 10 seconds apart, whatever failed.
+          curl -fsSL --retry 29 --retry-delay 10 --retry-all-errors -o "$RUNNER_TEMP/ncmake-bootstrap.mk" "$NCMAKE_BOOTSTRAP"
+          make -f "$RUNNER_TEMP/ncmake-bootstrap.mk" --no-print-directory dev-init
+
+      - name: Run make lint-agents
+        run: |
+          out="$RUNNER_TEMP/lint-agents.txt"
+          rc=0
+          make -f "$RUNNER_TEMP/ncmake-bootstrap.mk" --no-print-directory lint-agents > "$out" || rc=$?
+          cat "$out"
+          {
+            echo '## lint-agents'
+            echo
+            echo '```text'
+            cat "$out"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if test "$rc" != 0; then
+            echo "::error::make lint-agents failed: a finding worth changing, or a run that could not be carried out."
+            exit 1
+          fi

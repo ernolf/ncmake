@@ -24,6 +24,11 @@
     "sha": "a82f52ef72740cf6134ab3cb9a4226fdf56c37c0",
     "source": "ncmake"
   },
+  "lint-agents.yml": {
+    "hash": "8d08b8a1ed04f3f67f381d7a7f6441cb6d4457e6ca9068d00da15879e380fe7c",
+    "sha": "f807a36d03f653eb44209326519b79257c4ba84d",
+    "source": "ncmake"
+  },
   "lint-markdown.yml": {
     "hash": "1d31d17578ecd56efabeef3ed7f3b150f11a6005c1190e21849dd80607962cae",
     "sha": "32db322fe30a5fae31af330aad01de8799bae788",
