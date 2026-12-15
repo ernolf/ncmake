@@ -85,7 +85,7 @@ Follow these before proposing any command. They are the mistakes that cost the m
 | Mark findings of `secrets-audit` as false positives in `.gitleaksignore` | `make secrets-ignore` (maintainer, asks which) |
 | Whether the workflows of the repository are valid | `make lint-actions` |
 | Whether a workflow of the repository can be attacked | `make lint-actions-security` |
-| What the lint workflow of one tool would find | `make lint-shell`, `make lint-yaml`, `make lint-markdown`, ... (see `references/lint.md`) |
+| What the lint workflow of one tool would find | `make lint-shell`, `make lint-yaml`, `make lint-markdown`, `make lint-agents`, ... (see `references/lint.md`) |
 | Every lint the lint workflows run | `make lint` |
 | Which lint workflows would find a file to check here | `make lint-applicable` |
 | Install the PHP dev tools (psalm, cs) | `make composer ARGS=install` |

@@ -266,7 +266,7 @@ endif
 
 # == make lint ==
 # Every target of this module, in the order make lint runs them.
-lint_targets = lint-actions lint-actions-security lint-containerfiles lint-markdown lint-php-syntax lint-shell lint-version lint-vue-imports lint-web lint-yaml
+lint_targets = lint-actions lint-actions-security lint-agents lint-containerfiles lint-markdown lint-php-syntax lint-shell lint-version lint-vue-imports lint-web lint-yaml
 lint_plain   = $(filter-out lint-actions-security,$(lint_targets))
 ncmake_libs += $(foreach t,$(filter $(lint_plain),$(MAKECMDGOALS)),$(t).mjs $(lint_libs) $(lint_data_$(t)))
 
@@ -281,6 +281,16 @@ lint-actions:
 	@$(call lint_banner,$@,actionlint $(actionlint_version) with shellcheck $(shellcheck_version))
 	@adir=$$($(lint_bin_fetch) $(lint_actionlint)) && sdir=$$($(lint_bin_fetch) $(lint_shellcheck)) || exit 1; \
 	$(call lint_node,$@,$(call lint_tool,LINT_ACTIONLINT,adir,actionlint) $(call lint_tool,LINT_SHELLCHECK,sdir,shellcheck))
+
+# lint-agents runs the markdownlint-cli2 of lint-markdown, from the same
+# directory of the cache, and reads the frontmatter of a skill with the js-yaml
+# that package depends on.
+lint-agents:
+	@$(lint_core)
+	@$(call ncmake_lib_need,$@.mjs $(lint_libs) $(lint_data_$@))
+	@$(call lint_banner,$@,the Agent Skills specification and $(lint_markdown_npm))
+	@$(call lint_npm_fetch,markdown,$(lint_markdown_npm)); \
+	$(call lint_node,$@,$(lint_modules))
 
 lint-containerfiles:
 	@$(lint_core)
@@ -465,6 +475,52 @@ digests and kept in tools/ of the ncmake cache.
 $(call lint_help_common,lint-actions)
 endef
 
+define help_lint-agents
+make lint-agents [ARGS="<options>"] [JSON=<file>]
+
+Checks the tracked files written for coding agents, as the lint-agents workflow
+of ncmake-workflows does, and fails where that workflow fails. The files are
+AGENTS.md, AGENTS.override.md, CLAUDE.md, CLAUDE.local.md and GEMINI.md at
+any depth; every Markdown file below .agents/ and .claude/; for GitHub Copilot
+.github/copilot-instructions.md, .github/instructions/*.instructions.md,
+.github/prompts/*.prompt.md and .github/agents/*.md; for Cursor
+.cursor/rules/*.mdc and .cursorrules; for Windsurf .windsurf/rules/*.md and
+.devin/rules/*.md at any depth and .windsurfrules; for Cline .clinerules, a
+file or a folder of .md and .txt files, and .cline/rules/; for Kiro
+.kiro/steering/*.md; and every skill: the directory of a SKILL.md with
+everything below it. make lint-markdown leaves these files out. A repository
+without them passes.
+
+A skill is held against the Agent Skills specification,
+agentskills.io/specification, and fails where its validator skills-ref validate
+fails: a frontmatter that is missing, not closed or no YAML mapping, a name
+that is missing, longer than 64 characters, not lowercase a-z, 0-9 and single
+hyphens or not the name of its directory, a description that is missing or
+longer than 1024 characters, a compatibility longer than 500. A field outside
+the specification, a body over 500 lines, a reference that leads on to another
+reference and a file of the skill that SKILL.md never names are [i].
+
+A relative link in any of the files that leads to no file of the checkout is
+[!]; a link that leaves the repository, as ../../wiki on GitHub, is not
+checked. A skill kept in .agents/skills/<name>/ has a stub in
+.claude/skills/<name>/SKILL.md for Claude Code, which finds project skills only
+there: a stub whose frontmatter differs from the skill's is [!], a skill
+without one [i].
+
+markdownlint runs over the files with the rules that change what a reader
+takes from the text: a heading that is none or skips a level, emphasis in
+place of a heading, a broken table, link or code span, a fence without its
+language, a $$ before a command. Each of its findings is [i]. The repository's
+markdownlint configuration does not apply here.
+
+It runs the $(call lint_npm_shown,$(lint_markdown_pkgs)) of make lint-markdown, from the same
+directory of the ncmake cache, and reads YAML with the js-yaml that package
+depends on. Each finding carries a kind in the JSON: spec, link, stub or
+style.
+
+$(call lint_help_common,lint-agents)
+endef
+
 define help_lint-containerfiles
 make lint-containerfiles [ARGS="<options>"] [JSON=<file>]
 
@@ -486,7 +542,9 @@ make lint-markdown [ARGS="<options>"] [JSON=<file>]
 
 Runs $(call lint_npm_shown,$(lint_markdown_pkgs)) over every tracked Markdown file outside
 node_modules/ and vendor/, as the lint-markdown workflow of ncmake-workflows
-does, and fails where that workflow fails. A markdownlint configuration of the
+does, and fails where that workflow fails. The files for coding agents are left
+to make lint-agents, which checks them by what an agent needs of them. A
+markdownlint configuration of the
 repository wins; without one the workflow's default applies: every rule except
 line length, blank lines in a block quote, inline HTML, a first line that is no
 heading, link fragments and table column style, and a heading may repeat under
@@ -657,6 +715,7 @@ help::
 	@echo "  $(ct)lint-actions$(c0)         actionlint over the workflows: are they valid"
 	@echo "  $(ct)lint-actions-security$(c0) zizmor over the workflows: how they can be attacked"
 	@echo "    $(cd)optional $(cv)SARIF=<file>$(cd), see $(cv)make help-lint-actions-security$(c0)"
+	@echo "  $(ct)lint-agents$(c0)          skills, links and stubs of the files for coding agents"
 	@echo "  $(ct)lint-containerfiles$(c0)  hadolint over the Containerfiles"
 	@echo "  $(ct)lint-markdown$(c0)        markdownlint over the Markdown files"
 	@echo "  $(ct)lint-php-syntax$(c0)      php -l over the PHP files, per PHP version"
