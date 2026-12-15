@@ -1384,7 +1384,9 @@ script of composer.json names, otherwise the first configuration file PHPUnit
 looks for, in the root or in tests/. The suite runs after nextcloud.log is read, so what it logs
 is no finding of the install. COVERAGE=1 implies PHPUNIT=1 and switches pcov of
 the server on: coverage.xml (Clover) and coverage/ (HTML) stay beside the
-other output. A tarball ships no tests, so TARBALL= takes neither.
+other output. Without it the suite runs with --no-coverage, so a coverage
+report of the configuration cannot fail it for want of a driver. A tarball
+ships no tests, so TARBALL= takes neither.
   [!] the suite fails: a test fails or errs, or PHPUnit does not finish
   [!] the app has a PHPUnit configuration, and composer install brings no
       PHPUnit
