@@ -134,4 +134,4 @@ A subject that is no conventional commit is left out. A breaking change (`feat!:
 | `wf_lock_license`, `wf_lock_copyright` | license and copyright line of the lock file's sidecar |
 | `php_image`, `analysis_image`, `composer_image`, `node_image`, `lib_node_image`, `reuse_image`, `l10n_image` | the container images (see `references/containers.md`) |
 | `gh_key_fprs` | the fingerprints `make gh-install` checks the GitHub CLI key against |
-| `skill_dir` | where `make skill-install` puts this skill |
+| `skill_root` | the directory below which `make skill-install` puts the skills (`.agents/skills/`) and their stubs (`.claude/skills/`); default the home directory |

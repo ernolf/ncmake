@@ -57,14 +57,16 @@ Everything is in the **[wiki](https://github.com/ernolf/ncmake/wiki)**; its side
 
 `skills/ncmake/` is a skill that teaches an AI coding assistant how ncmake works: what each target does, which command belongs to which job, the order of a release, and the traps that cost time otherwise (`make build` already runs `composer install --no-dev` and `npm ci && npm run build`, so nobody has to invent a build step). It also draws the line between the targets that only read and the ones that commit, tag, push or publish. `SKILL.md` holds what every task needs, `references/` one file per module, which the assistant reads only when the task needs it.
 
-In an ncmake app, `make skill-install` puts it into `~/.claude/skills/ncmake/`. Without one, copy the directory to where your assistant looks for skills, for example:
+`skills/agent-skill-creator/` is a skill for the skills of your own app: it writes, tests and tunes them, and moves `AGENTS.md`, `CLAUDE.md` and the documents they link into skills, which an agent loads when the task needs them.
+
+In an ncmake app, `make skill-install` puts both into `~/.agents/skills/`, where Codex, GitHub Copilot and Gemini CLI read them, with a stub in `~/.claude/skills/` for Claude Code; `make skill-install skill_root=.` puts them into the app instead. Without ncmake, copy a directory to where your assistant looks for skills, for example:
 
 ```sh
-mkdir -p ~/.claude/skills
-curl -fsSL https://codeload.github.com/ernolf/ncmake/tar.gz/main | tar -xz -C ~/.claude/skills --strip-components=2 ncmake-main/skills/ncmake
+mkdir -p ~/.agents/skills
+curl -fsSL https://codeload.github.com/ernolf/ncmake/tar.gz/main | tar -xz -C ~/.agents/skills --strip-components=2 ncmake-main/skills/ncmake
 ```
 
-It is plain Markdown with a short YAML front matter, so any assistant that reads project instructions can use it, whether or not it calls them skills.
+They are plain Markdown with a short YAML front matter, so any assistant that reads project instructions can use them, whether or not it calls them skills.
 
 ## Requirements
 

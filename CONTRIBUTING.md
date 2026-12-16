@@ -82,7 +82,7 @@ Every check below is required: a pull request cannot merge until all of them pas
   - `actionlint` (`lint-actions.yml`) — the self-CI workflows.
   - `zizmor` (`lint-actions-security.yml`) — what makes the self-CI workflows attackable.
   - `markdownlint` (`lint-markdown.yml`) — all Markdown but the files for coding agents.
-  - `lint-agents` (`lint-agents.yml`) — the skill in `skills/ncmake/`, which `make skill-install` puts where agents read it.
+  - `lint-agents` (`lint-agents.yml`) — the skills in `skills/`, which `make skill-install` puts where agents read them.
 - **REUSE** (`reuse-compliance-check`) — licensing, see below.
 - **Smoke** (`build twofactor_oath with this revision`, `.ncmake/workflows/ncmake-smoke.yml`) — builds a real consuming app end to end against this exact revision, each heavy target from a pristine tree: introspection (`help`, `help-build`, `help-dist`), `build`, `dist`, a repeat `dist` to prove repeatability, `composer install` plus `psalm`, and `reuse`. A red run here is always an ncmake regression, never a flaky fixture.
 
