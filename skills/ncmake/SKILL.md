@@ -112,7 +112,7 @@ Follow these before proposing any command. They are the mistakes that cost the m
 | Remove the images ncmake pulled, unattended | `make image-clean OWN=1` |
 | List the ncmake cache and remove some | `make cache-clean` |
 | Update ncmake itself | `make self-update` |
-| Install or refresh this skill | `make skill-install` |
+| Install or refresh this skill and `agent-skill-creator` | `make skill-install` |
 
 `TARGET` for `rsync` and `cp` is the **parent** `apps/` directory; the app subdirectory is appended automatically. `OCC=1` wraps the copy into `occ app:disable`, `chown` to `web_user` (default `www-data`) and `occ app:enable`, so `info.xml` is re-read and migrations run. Without `OCC=1` those commands are only printed. `ENGINE=docker|podman` picks the container CLI for `cp` independently of `RUNTIME`.
 
@@ -192,7 +192,7 @@ In stub mode the per-machine cache refreshes itself at most once per `NCMAKE_TTL
 
 Every network call ncmake makes on the host runs through `lib/retry.sh` of the ncmake repo, cached as `retry.sh-<ref>` beside the Makefile: up to `RETRY_MAX` tries (default 30), `RETRY_PAUSE` seconds apart (default 10). A lost or refused connection, a timeout and HTTP 408, 429 and 5xx are tried again, a final answer such as HTTP 404 fails at once, and a fetch ncmake can do without, such as the refresh of a cached copy, gives up at once offline. A step of `make build` runs through it too: a composer or npm step that fails on a lost connection while it fetches (`curl error 7`, `35`, `52` or `56` of composer, `ECONNRESET`) runs again on the same terms, and any other failure ends the build at once. Never wrap a target, or a call inside `ncmake.mk`, in a retry loop of its own.
 
-This skill is a copy that does not refresh itself. `make skill-install` fetches `SKILL.md` and `references/` from the same `NCMAKE_REF` into `skill_dir` (default `~/.claude/skills/ncmake`), removes a reference file the ref no longer has, and says whether the skill was installed, updated or already current; run it again after `make self-update`.
+This skill is a copy that does not refresh itself. `make skill-install` fetches every skill of the ncmake repository, this one and `agent-skill-creator`, from the same `NCMAKE_REF` into `.agents/skills/<name>/` below `skill_root` (default the home directory, `.` for the app alone), writes a stub with the same frontmatter into `.claude/skills/<name>/SKILL.md` for Claude Code, removes a file the ref no longer has, and says for each skill whether it was installed, updated or already current; run it again after `make self-update`. For skills of the app itself, and for moving `AGENTS.md` or `CLAUDE.md` into skills, the `agent-skill-creator` skill is the guide.
 
 ## Troubleshooting
 

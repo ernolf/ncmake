@@ -106,10 +106,12 @@ tarball       = $(dist_dir)/$(app_id)-$(version).tar.gz
 # owner/repo from the origin remote (ssh or https) - the changelog link reference
 # and the appstore module derive their URLs from it.
 gh_slug       = $(shell git remote get-url origin 2>/dev/null | sed -E 's#^git@github.com:##; s#^https://github.com/##; s#\.git$$##')
-# Where skill-install puts the skill file for an AI coding assistant. The default is
-# the per-user location Claude Code reads; another assistant, or a skill scoped to
-# one repository (.claude/skills/ncmake), sets it in ncmake.mk or on the command line.
-skill_dir    ?= $(HOME)/.claude/skills/ncmake
+# The directory below which skill-install puts the skills for AI coding assistants:
+# each skill into .agents/skills/<name>/, where Codex, Copilot and Gemini CLI read it,
+# and a stub into .claude/skills/<name>/, because Claude Code reads no other place.
+# The home directory serves every repository of the user; "." scopes the skills to
+# this one.
+skill_root   ?= $(HOME)
 # == Help palette ==
 # Real ESC bytes (not the literal \033 string) so plain `echo` in the recipes
 # passes them straight through. Colors are on when writing to a terminal and
@@ -3021,37 +3023,62 @@ image-setup:
 self-update:
 	@$(retry) curl -fsSL "$(ncmake_url)" -o "$(this_ncmake)" && rm -f "$(this_ncmake).etag" && echo "ncmake updated: $(this_ncmake)"
 
-# Install the skill that tells an AI coding assistant how ncmake works, or bring an
-# existing copy up to date: SKILL.md and the reference files it points to, which the
-# assistant reads only for the module at hand. Everything comes from the same NCMAKE_REF
-# as this Makefile, so a pinned app gets the skill that describes its own ncmake. The
-# reference files are listed through the API, as dev-init lists the modules, so a new
-# one needs no change here; one the ref no longer has is removed, or the assistant
-# would go on reading a description of something that is gone. Unlike the cached
-# Makefile the copy never refreshes itself, which is why this target says whether it
-# changed.
+# Install the skills of the ncmake repository for AI coding assistants, or bring
+# existing copies up to date: every directory below skills/ with all its files, which
+# the assistant reads only when the skill sends it there. Everything comes from the
+# same NCMAKE_REF as this Makefile, so a pinned app gets the skills that describe its
+# own ncmake. One call to the trees API lists every file, so a new skill or reference
+# needs no change here; a file the ref no longer has is removed, or the assistant
+# would go on reading a description of something that is gone. The stub for Claude
+# Code copies the frontmatter of the fetched SKILL.md byte for byte, since lint-agents
+# fails a stub that differs from its skill. Inside this repository the stub names the
+# skill relative to its root, so the committed stub holds on every checkout; in any
+# other place it names the absolute path. The references/ of a copy that an older
+# ncmake installed into .claude/skills/<name>/ go, as the stub replaces that copy.
+# Unlike the cached Makefile the copies never refresh themselves, which is why this
+# target says whether each changed.
 skill-install:
-	@mkdir -p "$(skill_dir)/references" || exit 1; \
+	@$(if $(filter-out undefined,$(origin skill_dir)),echo "ERROR: skill_dir ($(origin skill_dir)) is no longer read; set skill_root instead: the directory that receives .agents/skills/ and .claude/skills/ (default \$$HOME; . for this repository alone)" >&2; exit 1;) \
+	root="$(abspath $(skill_root))"; \
 	tok="$${GITHUB_TOKEN:-$$GH_TOKEN}"; \
 	set -- -fsSL -H 'User-Agent: ncmake'; \
 	test -z "$$tok" || set -- "$$@" -H "Authorization: Bearer $$tok"; \
-	refs=$$($(retry) curl "$$@" "https://api.github.com/repos/ernolf/ncmake/contents/skills/ncmake/references?ref=$(ncmake_ref)" \
-		| python3 -c 'import json,sys; [print(e["name"]) for e in json.load(sys.stdin) if e["name"].endswith(".md")]' 2>/dev/null) \
-		|| { echo "ERROR: could not list the skill reference files (network? ref '$(ncmake_ref)'?)" >&2; exit 1; }; \
-	fresh=1; test -f "$(skill_dir)/SKILL.md" && fresh=0; changed=0; \
-	for p in SKILL.md $$(printf 'references/%s\n' $$refs); do \
-		f="$(skill_dir)/$$p"; \
-		$(retry) curl -fsSL "$(ncmake_raw)/skills/ncmake/$$p" -o "$$f.new" \
-			|| { rm -f "$$f.new"; echo "ERROR: could not fetch $(ncmake_raw)/skills/ncmake/$$p (network? ref '$(ncmake_ref)'?)" >&2; exit 1; }; \
-		if cmp -s "$$f.new" "$$f"; then rm -f "$$f.new"; else mv "$$f.new" "$$f" && changed=1; fi; \
-	done; \
-	for f in "$(skill_dir)"/references/*.md; do \
-		test -f "$$f" || continue; \
-		case " $$(echo $$refs) " in *" $${f##*/} "*) ;; *) rm -f "$$f" && changed=1 && echo "  removed: references/$${f##*/}";; esac; \
-	done; \
-	if [ $$fresh = 1 ]; then echo "Skill installed ($(ncmake_ref)): $(skill_dir)"; \
-	elif [ $$changed = 0 ]; then echo "Skill is up to date ($(ncmake_ref)): $(skill_dir)"; \
-	else echo "Skill updated ($(ncmake_ref)): $(skill_dir)"; fi
+	files=$$($(retry) curl "$$@" "https://api.github.com/repos/ernolf/ncmake/git/trees/$(ncmake_ref)?recursive=1" \
+		| python3 -c 'import json,sys; d=json.load(sys.stdin); d.get("truncated") and sys.exit(2); [print(e["mode"], e["path"][7:]) for e in d["tree"] if e["type"] == "blob" and e["path"].startswith("skills/") and e["path"].count("/") >= 2]' 2>/dev/null) \
+		&& test -n "$$files" \
+		|| { echo "ERROR: could not list the skills (network? ref '$(ncmake_ref)'?)" >&2; exit 1; }; \
+	execs=$$(printf '%s\n' "$$files" | awk '$$1 == "100755" { print $$2 }'); \
+	for n in $$(printf '%s\n' "$$files" | sed 's#^[^ ]* ##; s#/.*##' | sort -u); do \
+		d="$$root/.agents/skills/$$n"; s="$$root/.claude/skills/$$n"; \
+		list=$$(printf '%s\n' "$$files" | awk -v n="$$n/" 'index($$2, n) == 1 { print substr($$2, length(n) + 1) }'); \
+		fresh=1; test -f "$$d/SKILL.md" && fresh=0; changed=0; \
+		for p in $$list; do \
+			f="$$d/$$p"; mkdir -p "$${f%/*}" || exit 1; \
+			$(retry) curl -fsSL "$(ncmake_raw)/skills/$$n/$$p" -o "$$f.new" \
+				|| { rm -f "$$f.new"; echo "ERROR: could not fetch $(ncmake_raw)/skills/$$n/$$p (network? ref '$(ncmake_ref)'?)" >&2; exit 1; }; \
+			if cmp -s "$$f.new" "$$f"; then rm -f "$$f.new"; else mv "$$f.new" "$$f" && changed=1; fi; \
+			case " $$(echo $$execs) " in *" $$n/$$p "*) chmod +x "$$f";; esac; \
+		done; \
+		for f in $$(find "$$d" -type f); do \
+			case " $$(echo $$list) " in *" $${f#$$d/} "*) ;; *) rm -f "$$f" && changed=1 && echo "  removed: $$f";; esac; \
+		done; \
+		find "$$d" -mindepth 1 -type d -empty -delete; \
+		for f in "$$s"/references/*.md; do \
+			test -f "$$f" || continue; \
+			rm -f "$$f" && changed=1 && echo "  removed: $$f (the skill is now in $$d)"; \
+		done; \
+		test ! -d "$$s/references" || rmdir "$$s/references" 2>/dev/null || true; \
+		if [ "$$root" = "$(CURDIR)" ]; then at=".agents/skills/$$n/SKILL.md"; where=" in the root of this repository"; \
+		else at="$$d/SKILL.md"; where=""; fi; \
+		mkdir -p "$$s" || exit 1; \
+		awk 'NR == 1 { if ($$0 != "---") exit 1; print; next } !fm { print; if ($$0 == "---") fm = 1; next } !c && /^<!--/ { c = 1; print "" } c { print; if (/-->/) exit; next } NF { exit }' "$$d/SKILL.md" > "$$s/SKILL.md.new" \
+			|| { rm -f "$$s/SKILL.md.new"; echo "ERROR: $$d/SKILL.md does not begin with a frontmatter" >&2; exit 1; }; \
+		printf '\n# %s\n\nRead `%s`%s and follow it; the files it names lie beside it.\n' "$$n" "$$at" "$$where" >> "$$s/SKILL.md.new"; \
+		if cmp -s "$$s/SKILL.md.new" "$$s/SKILL.md"; then rm -f "$$s/SKILL.md.new"; else mv "$$s/SKILL.md.new" "$$s/SKILL.md" && changed=1; fi; \
+		if [ $$fresh = 1 ]; then echo "Skill $$n installed ($(ncmake_ref)): $$d, stub $$s/SKILL.md"; \
+		elif [ $$changed = 0 ]; then echo "Skill $$n is up to date ($(ncmake_ref)): $$d"; \
+		else echo "Skill $$n updated ($(ncmake_ref)): $$d, stub $$s/SKILL.md"; fi; \
+	done
 
 # Fetch the optional developer modules (mk/*.mk in the ncmake repo) into the
 # per-machine cache. Discovery is dynamic: whatever modules the repo ships for
@@ -3650,23 +3677,34 @@ revalidates.
 endef
 
 define help_skill-install
-make skill-install [skill_dir=<dir>]
+make skill-install [skill_root=<dir>]
 
-Installs the skill that teaches an AI coding assistant how ncmake works into
-skill_dir: skills/ncmake/SKILL.md and every file of skills/ncmake/references/,
-which SKILL.md points to and the assistant reads only for the module at hand.
-A file that differs is replaced, a reference file the ref no longer has is
-removed, and the target says whether the skill was installed, updated or
-already current. Everything comes from the same NCMAKE_REF as this Makefile;
-the reference files are listed through the GitHub API, which GITHUB_TOKEN or
-GH_TOKEN raises from 60 to 5000 requests an hour. skill_dir defaults to
-~/.claude/skills/ncmake, where Claude Code looks for it for every app of the
-user; set it in ncmake.mk or on the command line for another assistant, or to
-.claude/skills/ncmake to scope the skill to one repository. Writes nothing
-outside skill_dir.
+Installs every skill of the ncmake repository for AI coding assistants:
+ncmake, which teaches how ncmake works, and agent-skill-creator, which builds,
+tests and tunes skills of one's own and moves AGENTS.md, CLAUDE.md and the
+documents they link into skills. Each skill goes with all its files into
+skill_root/.agents/skills/<name>/, where Codex, GitHub Copilot and Gemini CLI
+read it. Claude Code reads only .claude/skills/, so skill_root/.claude/skills/
+<name>/SKILL.md gets a stub: the frontmatter of the skill, unchanged, and one
+sentence that sends Claude Code to the skill.
 
-The copy does not refresh itself: run the target again after a self-update.
-make help shows whether a copy exists in skill_dir.
+A file that differs is replaced, a file the ref no longer has is removed, and
+the target says for each skill whether it was installed, updated or already
+current. The installed directories belong to the target: a change made there
+is lost at the next run. The references/ that an older ncmake put into
+.claude/skills/<name>/ are removed, as the stub takes the place of that copy.
+Everything comes from the same NCMAKE_REF as this Makefile; the files are
+listed through the GitHub API, which GITHUB_TOKEN or GH_TOKEN raises from 60
+to 5000 requests an hour.
+
+skill_root defaults to the home directory, which serves every repository of
+the user. skill_root=. installs into this repository, to be committed for
+everyone who works on it; the stub then names the skill relative to the
+root of the repository. skill_dir, which an older ncmake read, stops the
+target with a message naming skill_root.
+
+The copies do not refresh themselves: run the target again after a
+self-update. make help shows whether the ncmake skill exists in skill_root.
 endef
 
 help-%:
@@ -3725,8 +3763,8 @@ help::
 	@echo "  $(ct)image-setup$(c0)          Show where the image record lives; share it for rootful docker"
 	@echo "  $(ct)php-containerfile$(c0)    Print the Containerfile of the PHP build image"
 	@echo "  $(ct)self-update$(c0)          Fetch the newest ncmake Makefile"
-	@echo "  $(ct)skill-install$(c0)        Install or refresh the skill for an AI coding assistant"
-	@echo "                       $(cd)→ $(skill_dir)/SKILL.md ($(if $(wildcard $(skill_dir)/SKILL.md),present,not installed))$(c0)"
+	@echo "  $(ct)skill-install$(c0)        Install or refresh the skills for AI coding assistants"
+	@echo "                       $(cd)→ $(skill_root)/.agents/skills/ncmake/SKILL.md ($(if $(wildcard $(skill_root)/.agents/skills/ncmake/SKILL.md),present,not installed))$(c0)"
 	@echo "  $(ct)dev-init$(c0)             Fetch the ncmake developer modules (App Store, CI workflows, ...)  $(cm)[m]$(c0)"
 	@echo "  $(ct)dev-clean$(c0)            Remove the developer modules again"
 	@echo "  $(ct)help$(c0)                 Show this help"
