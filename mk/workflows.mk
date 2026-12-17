@@ -251,10 +251,10 @@ def default_branch():
         pass
     return 'main'
 
-# GitHub's template placeholders are lowercase-hyphenated ($default-branch,
-# $protected-branches, ...); requiring the hyphen keeps plain shell variables
-# in run: blocks out of the match.
-PLACEHOLDER = re.compile(r'\$$[a-z]+(?:-[a-z]+)+')
+# The placeholders of GitHub's workflow templates, as the README of
+# actions/starter-workflows lists them. Only these are matched: a shell variable
+# followed by a hyphen in a run: block ($tag-php$minor) has the same shape.
+PLACEHOLDER = re.compile(r'\$$(?:default-branch|protected-branches|cron-daily)(?![A-Za-z0-9_-])')
 
 def substitute(text, name):
     for token in sorted(set(PLACEHOLDER.findall(text))):
@@ -263,7 +263,7 @@ def substitute(text, name):
             text = text.replace(token, branch)
             print('  %s: replaced %s with %s' % (name, token, branch))
         else:
-            print('  WARNING %s: unknown placeholder %s left as-is - edit the file manually' % (name, token))
+            print('  WARNING %s: placeholder %s left as-is - edit the file manually' % (name, token))
     return text
 
 def rewrite_runners(text, name):
@@ -550,7 +550,8 @@ make workflows-install W="<name>[,<name>...]" [COMMIT=1|PR=1 [BODY=<path>]]
 
 Fetches the named workflows (the .yml suffix is optional; separate several with
 a comma or a space), replaces GitHub's template placeholders ($$default-branch
-from the origin HEAD; unknown ones are warned about and left as-is), rewrites the
+from the origin HEAD; $$protected-branches and $$cron-daily are warned about and
+left as-is), rewrites the
 org-scoped runner labels of data/github-runners.json to ubuntu-latest so the
 templates run outside that org (unless your origin owner is wf_runner_org, in
 which case the labels are kept), fixes the template defects ncmake knows of
