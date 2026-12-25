@@ -47,7 +47,7 @@ git add LICENSES
 ```
 
 * That file is all the repository carries. The real Makefile lives in the per-machine cache (`~/.cache/ncmake/`) and refreshes itself; never copy it from there into the repository.
-* Do not edit the stub. The only line one may change is `NCMAKE_REF ?= main`, to pin a tag (`NCMAKE_REF ?= v1.0.0`); it has to be set in the stub, because `ncmake.mk` is read only after the Makefile is fetched.
+* Do not edit the stub. The only line one may change is `NCMAKE_REF ?= main`, to pin a tag (`NCMAKE_REF ?= v1.0.0`); it has to be set in the stub, because `ncmake.mk` is read only after the Makefile is fetched. Where the `workflow-updater` workflow is installed, its pull request brings a newer stub and keeps that line.
 * Keep an existing build file of the app: as `GNUmakefile` the stub is read first, and the old file still runs with `make -f <name>`. Do not port its targets into ncmake; `make build` replaces a build step, and a genuine deviation goes into `ncmake.mk`.
 * The alternative to the stub is a committed full copy, `curl -fLo GNUmakefile https://raw.githubusercontent.com/ernolf/ncmake/main/core/Makefile`, which never changes itself; `make self-update` replaces it and the diff is committed like any change.
 * `build/` belongs in `.gitignore`, as in every Nextcloud app; whether `js/` and `vendor/` are ignored or committed decides whether a fresh checkout needs `make build` before shipping. ncmake adds nothing else to the checkout.
