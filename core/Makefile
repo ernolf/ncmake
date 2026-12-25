@@ -35,10 +35,14 @@ ncmake_retry_path = $(ncmake_cache)/retry.sh-$(ncmake_ref)
 # ncmake_curl_fn defines ncmake_curl, which runs curl through the script with
 # --fail-offline, for a fetch while make reads its makefiles and for the refresh of
 # a cached copy: both go on without the network, so an offline host must not wait.
-# Where the script is missing, it is fetched first with a single try, and where
-# that fails as well, curl runs once. The two variables are passed by hand, since
-# before make 4.4 a $(shell) does not get what make exports.
-ncmake_curl_fn = ncmake_retry_get() { [ ! -s "$(ncmake_retry_path)" ] || return 0; mkdir -p "$(ncmake_cache)"; curl -fsL "$(ncmake_raw)/lib/retry.sh" -o "$(ncmake_retry_path).new"; if [ -s "$(ncmake_retry_path).new" ]; then mv "$(ncmake_retry_path).new" "$(ncmake_retry_path)"; else rm -f "$(ncmake_retry_path).new"; return 1; fi; }; ncmake_curl() { if ncmake_retry_get; then RETRY_MAX="$(RETRY_MAX)" RETRY_PAUSE="$(RETRY_PAUSE)" sh "$(ncmake_retry_path)" --fail-offline curl "$$@"; else curl "$$@"; fi; };
+# Where the script is missing, it is fetched first. A lookup or a connection that
+# fails ends that at once, for the same offline host; after any other failure curl
+# goes on with its own retry, as the bootstrap does: up to RETRY_MAX tries within
+# RETRY_MAX_TIME seconds (600 unless set), since without the script every call of
+# the run would have a single try. Where it cannot be had, curl runs once. The
+# variables are passed by hand, since before make 4.4 a $(shell) does not get what
+# make exports.
+ncmake_curl_fn = ncmake_retry_get() { [ ! -s "$(ncmake_retry_path)" ] || return 0; mkdir -p "$(ncmake_cache)"; set -- "$(ncmake_raw)/lib/retry.sh" -o "$(ncmake_retry_path).new"; curl -fsL "$$@" || case $$? in 5|6|7) ;; *) curl -fsSL --retry $$(($(RETRY_MAX) - 1)) --retry-max-time $(or $(RETRY_MAX_TIME),600) "$$@" ;; esac; if [ -s "$(ncmake_retry_path).new" ]; then mv "$(ncmake_retry_path).new" "$(ncmake_retry_path)"; else rm -f "$(ncmake_retry_path).new"; return 1; fi; }; ncmake_curl() { if ncmake_retry_get; then RETRY_MAX="$(RETRY_MAX)" RETRY_PAUSE="$(RETRY_PAUSE)" sh "$(ncmake_retry_path)" --fail-offline curl "$$@"; else curl "$$@"; fi; };
 # A recipe puts $(retry) in front of a call, or $(retry_offline) for one that goes
 # on without the network. The script is fetched or refreshed where a recipe uses it,
 # as the analyser libraries are, so no other target pays for it; where it cannot be
