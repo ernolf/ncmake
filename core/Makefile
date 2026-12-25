@@ -24,8 +24,8 @@ ncmake_url      = $(ncmake_raw)/core/Makefile
 NCMAKE_TTL_MIN ?= 1440
 ncmake_cache   := $(if $(NCMAKE),$(patsubst %/,%,$(dir $(NCMAKE))),$(if $(XDG_CACHE_HOME),$(XDG_CACHE_HOME),$(HOME)/.cache)/ncmake)
 # Every network call runs through lib/retry.sh of the ncmake repo: it tries a call
-# up to RETRY_MAX times, RETRY_PAUSE seconds apart, and says itself which failures
-# it tries again. It reads both from the environment, so they can be set there, on
+# up to RETRY_MAX times, 1, 2 and 5 seconds apart and then RETRY_PAUSE seconds,
+# and says itself which failures it tries again. It reads both from the environment, so they can be set there, on
 # the command line or in ncmake.mk. The script is cached as retry.sh-<ref> beside
 # this file and refreshed like it.
 RETRY_MAX   ?= 30
@@ -57,7 +57,7 @@ retry_fn        = ncmake_retry() { ( $(ncmake_fetch_fn) ncmake_retry_get && ncma
 # retry.sh cannot run, so net_create counts the tries itself, on the same terms; a
 # check that fails counts as a failed try. A recipe defines it with $(net_create);
 # before the first use.
-net_create      = net_create() { _nc_check=$$1; shift; _nc_n=1; "$$@" && return 0; _nc_rc=$$?; while [ $$_nc_n -lt $$RETRY_MAX ]; do _nc_n=$$((_nc_n + 1)); echo "WARNING: $$1 $$2 $$3 failed (exit $$_nc_rc); checking in $$RETRY_PAUSE seconds whether it went through, then try $$_nc_n of $$RETRY_MAX." >&2; sleep $$RETRY_PAUSE; if _nc_found=$$(eval "$$_nc_check"); then if [ -n "$$_nc_found" ]; then printf '%s\n' "$$_nc_found"; return 0; fi; "$$@" && return 0; _nc_rc=$$?; else _nc_rc=$$?; fi; done; echo "ERROR: $$1 $$2 $$3 failed $$_nc_n times (exit $$_nc_rc)." >&2; return $$_nc_rc; }
+net_create      = net_create() { _nc_check=$$1; shift; _nc_n=1; "$$@" && return 0; _nc_rc=$$?; while [ $$_nc_n -lt $$RETRY_MAX ]; do case $$_nc_n in 1) _nc_p=1 ;; 2) _nc_p=2 ;; 3) _nc_p=5 ;; *) _nc_p=$$RETRY_PAUSE ;; esac; [ $$_nc_p -le $$RETRY_PAUSE ] || _nc_p=$$RETRY_PAUSE; _nc_u=seconds; [ $$_nc_p -ne 1 ] || _nc_u=second; _nc_n=$$((_nc_n + 1)); echo "WARNING: $$1 $$2 $$3 failed (exit $$_nc_rc); checking in $$_nc_p $$_nc_u whether it went through, then try $$_nc_n of $$RETRY_MAX." >&2; sleep $$_nc_p; if _nc_found=$$(eval "$$_nc_check"); then if [ -n "$$_nc_found" ]; then printf '%s\n' "$$_nc_found"; return 0; fi; "$$@" && return 0; _nc_rc=$$?; else _nc_rc=$$?; fi; done; echo "ERROR: $$1 $$2 $$3 failed $$_nc_n times (exit $$_nc_rc)." >&2; return $$_nc_rc; }
 ifneq ($(NCMAKE),)
   ifneq ($(shell find "$(NCMAKE)" -mmin +$(NCMAKE_TTL_MIN) 2>/dev/null),)
     $(shell $(ncmake_curl_fn) ncmake_curl -fsL --etag-compare "$(NCMAKE).etag" --etag-save "$(NCMAKE).etag" "$(ncmake_url)" -o "$(NCMAKE).new"; \

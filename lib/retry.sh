@@ -6,9 +6,10 @@
 #
 #   retry.sh [--fail-offline] [--missing-ok] [--when <ERE>] <command> [<argument> ...]
 #
-# Runs the command until it succeeds, at most RETRY_MAX times (default 30) and
-# RETRY_PAUSE seconds apart (default 10), and ends with the exit code of the last
-# try. Each failed try is named on stderr with its exit code, the last one as an
+# Runs the command until it succeeds, at most RETRY_MAX times (default 30), and
+# ends with the exit code of the last try. The pauses between the tries are 1, 2
+# and 5 seconds, then RETRY_PAUSE (default 10) up to the last try, none longer
+# than RETRY_PAUSE: most disruptions are over within the first two retries. Each failed try is named on stderr with its exit code, the last one as an
 # ERROR, so a caller never stops without saying why.
 #
 # curl reports why it failed, so for curl only a failure that is not a final answer
@@ -144,7 +145,10 @@ while :; do
 		fi
 		exit $rc
 	fi
+	case $n in 1) delay=1 ;; 2) delay=2 ;; 3) delay=5 ;; *) delay=$pause ;; esac
+	[ "$delay" -le "$pause" ] || delay=$pause
 	n=$((n + 1))
-	echo "WARNING: $name failed ($why); try $n of $max in $pause seconds." >&2
-	sleep "$pause"
+	unit=seconds; [ "$delay" -ne 1 ] || unit=second
+	echo "WARNING: $name failed ($why); try $n of $max in $delay $unit." >&2
+	sleep "$delay"
 done
