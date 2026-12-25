@@ -17,7 +17,8 @@ import tempfile
 DATA_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # The retry of the core, from the same checkout: it tries a call up to RETRY_MAX
-# times, RETRY_PAUSE seconds apart, and names each failed try on stderr.
+# times, 1, 2 and 5 seconds apart and then RETRY_PAUSE seconds, and names each
+# failed try on stderr.
 RETRY = os.path.join(os.path.dirname(DATA_DIR), 'lib', 'retry.sh')
 
 
