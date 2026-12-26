@@ -131,6 +131,7 @@ A subject that is no conventional commit is left out. A breaking change (`feat!:
 | `wf_sources +=` | a further workflow source, `<owner>/<repo>[@<ref>][:<dir>]` |
 | `wf_local_dir` | the folder of the app's own workflows, `.ncmake/workflows` by default |
 | `wf_runner_org`, `wf_runner_rewrite` | whether the org-scoped runner labels of the Nextcloud templates are rewritten to `ubuntu-latest` (only outside `wf_runner_org`, `nextcloud` by default) |
+| `wf_own_matrix` | whether the managed workflows use the action `version-matrix` of ernolf/ncmake-workflows (`1`) or keep `nextcloud-libraries/nextcloud-version-matrix` (`0`); default `0` for an origin owned by `nextcloud`, `1` for every other |
 | `wf_lock_license`, `wf_lock_copyright` | license and copyright line of the lock file's sidecar |
 | `php_image`, `analysis_image`, `composer_image`, `node_image`, `lib_node_image`, `reuse_image`, `l10n_image` | the container images (see `references/containers.md`) |
 | `gh_key_fprs` | the fingerprints `make gh-install` checks the GitHub CLI key against |

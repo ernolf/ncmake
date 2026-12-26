@@ -58,6 +58,22 @@ wf_dir  = .github/workflows
 wf_runner_org     ?= nextcloud
 wf_runner_rewrite ?= $(if $(filter $(wf_runner_org),$(firstword $(subst /, ,$(gh_slug)))),,$(foreach l,$(call ncmake_data,github-runners,self_hosted),$(l)=ubuntu-latest))
 
+# The Nextcloud templates compute the versions they test against with the action
+# nextcloud-libraries/nextcloud-version-matrix, whose table is maintained by
+# hand. The action version-matrix of ernolf/ncmake-workflows has the same inputs
+# and outputs and reads the data ncmake generates every day. With 1 the manager
+# puts it in place of the original in every workflow it installs, with 0 the
+# original stays. Unlike the runner labels, both actions work in every
+# repository, so this is a choice: the nextcloud org keeps its own action by
+# default, every other owner gets the one of ncmake. Set it in ncmake.mk to
+# decide otherwise; workflows-update converts the installed files either way.
+wf_own_matrix ?= $(if $(filter nextcloud,$(firstword $(subst /, ,$(gh_slug)))),0,1)
+export wf_own_matrix
+# The newest commit that changed the action: the pin moves with the action, not
+# with every commit of the repository.
+export wf_matrix_commits = https://api.github.com/repos/ernolf/ncmake-workflows/commits?path=version-matrix&sha=$(wf_ref)&per_page=1
+export wf_matrix_ref = $(wf_ref)
+
 # REUSE for the generated lock file: JSON carries no comment, so a .license
 # sidecar declares it (the REUSE sidecar convention). It is generated content, so
 # CC0-1.0 is the natural default - the same license the Nextcloud apps put on
@@ -308,6 +324,48 @@ def needs_fix(name):
         return False
     return any(old in text for old, _ in TEMPLATE_FIXES.get(name, []))
 
+# The uses: line of the original action with its version comment.
+MATRIX_USES = re.compile(r'^(\s*(?:-\s+)?uses:\s*)nextcloud-libraries/nextcloud-version-matrix@\S+(?:[ \t]+#[^\n]*)?$$', re.M)
+OWN_MATRIX = os.environ.get('wf_own_matrix', '').strip()
+if OWN_MATRIX not in ('0', '1'):
+    sys.exit('ERROR: wf_own_matrix is "%s", it takes 1 (the version matrix of ncmake) or 0 (the one of the template).' % OWN_MATRIX)
+matrix_sha = []
+
+# The commit the action of ncmake is pinned to, asked for once a run and only
+# when a workflow needs it; None when the API does not answer.
+def matrix_pin():
+    if not matrix_sha:
+        try:
+            matrix_sha.append(json.loads(fetch(os.environ['wf_matrix_commits']))[0]['sha'])
+        except Exception as exc:
+            print('WARNING: the commit of the action version-matrix is unavailable (%s)' % exc, file=sys.stderr)
+            matrix_sha.append(None)
+    return matrix_sha[0]
+
+# Returns the text and the commit of the action it now uses, None for a text
+# left as it is.
+def own_matrix(text, name):
+    if OWN_MATRIX == '0' or not MATRIX_USES.search(text):
+        return text, None
+    sha = matrix_pin()
+    if not sha:
+        raise RuntimeError('no commit to pin the action version-matrix to')
+    use = 'ernolf/ncmake-workflows/version-matrix@%s # %s' % (sha, os.environ['wf_matrix_ref'])
+    print('  %s: nextcloud-version-matrix -> version-matrix of ncmake' % name)
+    return MATRIX_USES.sub(lambda m: m.group(1) + use, text), sha
+
+# Whether an installed file has the other version matrix than wf_own_matrix asks
+# for, or an older commit of the one of ncmake. The lock names the commit of a
+# replaced action, so a workflow whose source uses that action by itself stays.
+def matrix_outdated(path, li):
+    pin = li.get('version-matrix')
+    if OWN_MATRIX == '0':
+        return pin is not None
+    if pin:
+        return matrix_pin() not in (None, pin)
+    with open(path, encoding='utf-8') as f:
+        return MATRIX_USES.search(f.read()) is not None
+
 def state(name, entry, lock):
     path = os.path.join(WF_DIR, name)
     exists = os.path.exists(path)
@@ -315,7 +373,7 @@ def state(name, entry, lock):
     if li and exists:
         if file_hash(path) != li['hash']:
             return 'modified'
-        if entry and entry['sha'] != li['sha']:
+        if entry and (entry['sha'] != li['sha'] or matrix_outdated(path, li)):
             return 'update available'
         return 'installed'
     if li:
@@ -358,12 +416,20 @@ def install(names, lock, cat):
         text = substitute(text, name)
         text = rewrite_runners(text, name)
         text = fix_template(text, name)
+        try:
+            text, pin = own_matrix(text, name)
+        except RuntimeError as exc:
+            print('ERROR: %s not written: %s' % (name, exc), file=sys.stderr)
+            failed = True
+            continue
         path = os.path.join(WF_DIR, name)
         os.makedirs(WF_DIR, exist_ok=True)
         verb = 'updated' if os.path.exists(path) else 'installed'
         with open(path, 'w', encoding='utf-8', newline='\n') as f:
             f.write(text)
         lock[name] = {'source': entry['src'], 'sha': entry['sha'], 'hash': file_hash(path)}
+        if pin:
+            lock[name]['version-matrix'] = pin
         written.append(path)
         print('%s: %s' % (verb, path))
         # COMMIT=1 / PR=1 describe each workflow in the pull request body.
@@ -530,7 +596,9 @@ define help_workflows-list
 make workflows-list
 
 Lists every workflow the configured sources offer, with source, status and
-description. Status per file: installed, update available (upstream changed),
+description. Status per file: installed, update available (upstream changed, or
+the file has the other version matrix than wf_own_matrix asks for, or an older
+commit of the one of ncmake),
 modified (local edits - never overwritten by workflows-update), missing (in the
 lock but deleted locally), unmanaged (present but not installed through ncmake),
 gone upstream (managed but no longer offered). Discovery is live via the GitHub
@@ -556,7 +624,11 @@ org-scoped runner labels of data/github-runners.json to ubuntu-latest so the
 templates run outside that org (unless your origin owner is wf_runner_org, in
 which case the labels are kept), fixes the template defects ncmake knows of
 (the repeated --threads of psalm.yml and psalm-matrix.yml; a fix whose text is
-gone upstream is warned about), writes them into .github/workflows/ and records source, upstream sha and content hash in
+gone upstream is warned about), puts the action version-matrix of
+ernolf/ncmake-workflows in place of nextcloud-libraries/nextcloud-version-matrix,
+pinned to its newest commit, unless wf_own_matrix is 0 (the default when your
+origin owner is nextcloud, 1 for every other), writes them into
+.github/workflows/ and records source, upstream sha and content hash in
 .ncmake-workflows.json, with a .license sidecar next to it. A license that a
 written file or the sidecar names (wf_lock_license, default CC0-1.0) and that
 LICENSES/ lacks is added from the SPDX license list, so make reuse stays green;
@@ -589,10 +661,11 @@ make workflows-update [COMMIT=1|PR=1 [BODY=<path>]]
 
 Brings every managed workflow to the current upstream state: 'update available'
 and 'missing' files are reinstalled, and so is a file that still lacks a fix
-of workflows-install; locally modified files are skipped with a note, up-to-date
-files are left alone. A license text an updated file needs is
-added as for workflows-install. Run it from time to time (or after a
-workflows-list showed updates) and commit the result.
+of workflows-install or has the other version matrix than wf_own_matrix asks
+for, so a changed wf_own_matrix takes effect here; locally modified files are
+skipped with a note, up-to-date files are left alone. A license text an updated
+file needs is added as for workflows-install. Run it from time to time (or after
+a workflows-list showed updates) and commit the result.
 
 It also adds the lint workflows the repository lacks whose make target would
 find a tracked file to check, as make lint-applicable prints them: a repository
