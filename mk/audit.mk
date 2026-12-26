@@ -268,8 +268,10 @@ install_phpunit_prep = echo "==> PHPUnit: the checkout with its dev dependencies
 # into the server and starts its web server. Under docker that is the run without
 # --user; the script hands its output to the owner of the checkout. Each tag runs
 # in a make of its own, because image_prep takes the image as make expands it.
-# The container publishes no port: the requests come from inside it.
-install_container = $(or $(container_root),$(container))
+# The container publishes no port: the requests come from inside it. container_dns
+# is taken out, because a container that joins the network of another refuses it;
+# the one that owns the network gets it instead.
+install_container = $(subst $(container_dns),,$(or $(container_root),$(container)))
 server_core = $(if $(filter bare none,$(RUNTIME)),echo "ERROR: $(1) starts a server image and needs podman or docker (RUNTIME=$(RUNTIME))" >&2; exit 1,$(if $(value container_prep),:,echo "ERROR: $(1) needs a newer ncmake core - run 'make self-update'" >&2; exit 1))
 # The majors a server target runs on, as shell for the start of its recipe: the
 # lowest and the highest the app declares that a server image exists for; NC=all
@@ -316,9 +318,9 @@ server_db = python3 -c 'import sys, xml.etree.ElementTree as E; d = [(e.text or 
 server_run = $(call container_prep,$(install_image):$(install_tag)) && $(if $(install_redis),$(call container_prep,$(profile_redis_image)) && )\
 	$(if $(filter pgsql,$(install_db)),$(call container_prep,$(install_pg_image)) && )redis=; db=; net=; run=$(2); \
 	trap 'if [ -n "$$redis" ] && [ "$$(cat "$$run/stopped" 2>/dev/null)" = redis ]; then { $(container_cli) ps -a --filter name="$$redis" --format "{{.Status}}"; $(container_cli) logs "$$redis"; } >"$$run/redis.log" 2>&1; fi; [ -z "$$db" ] || $(container_cli) rm -fv "$$db" >/dev/null 2>&1; [ -z "$$redis" ] || $(container_cli) rm -f "$$redis" >/dev/null 2>&1' EXIT; \
-	$(if $(install_redis),redis=ncmake-redis-$$$$ && echo '$(install_redis)' >"$$run/redis" && $(container_cli) run -d --label ncmake --name "$$redis" -e AIO_LOG_LEVEL=warn $(profile_redis_image) >/dev/null && net="--network container:$$redis" && )\
-	$(if $(filter pgsql,$(install_db)),db=ncmake-db-$$$$ && $(container_cli) run -d --label ncmake --name "$$db" $$net -e POSTGRES_USER=$(install_pg_user) -e POSTGRES_PASSWORD=$(install_pg_pass) -e POSTGRES_DB=$(install_pg_name) -e AIO_LOG_LEVEL=warn $(install_pg_image) >/dev/null && net="$${net:---network container:$$db}" && )\
-	$(install_container) $$net $(install_image):$(install_tag) $(1)
+	$(if $(install_redis),redis=ncmake-redis-$$$$ && echo '$(install_redis)' >"$$run/redis" && $(container_cli) run -d --label ncmake --name "$$redis" $(container_dns) -e AIO_LOG_LEVEL=warn $(profile_redis_image) >/dev/null && net="--network container:$$redis" && )\
+	$(if $(filter pgsql,$(install_db)),db=ncmake-db-$$$$ && $(container_cli) run -d --label ncmake --name "$$db" $${net:-$(container_dns)} -e POSTGRES_USER=$(install_pg_user) -e POSTGRES_PASSWORD=$(install_pg_pass) -e POSTGRES_DB=$(install_pg_name) -e AIO_LOG_LEVEL=warn $(install_pg_image) >/dev/null && net="$${net:---network container:$$db}" && )\
+	$(install_container) $${net:-$(container_dns)} $(install_image):$(install_tag) $(1)
 server_db_arg = $(if $(filter pgsql,$(install_db)),pgsql oc_$(install_pg_user) $(install_pg_pass) $(install_pg_name))
 # $(call server_runs,<directory>,<run target>) runs each tag of the shell
 # variable run, on the database of db, with Redis where redis says why. Where
@@ -851,7 +853,7 @@ profile-run:
 	@$(call container_prep,$(profile_redis_image)) && $(call container_prep,$(install_image):$(install_tag)) && \
 	redis=ncmake-profile-$$$$; run=$(profile_dir)/$(install_tag); \
 	trap 'if [ "$$(cat "$$run/stopped" 2>/dev/null)" = redis ]; then { $(container_cli) ps -a --filter name="$$redis" --format "{{.Status}}"; $(container_cli) logs "$$redis"; } >"$$run/redis.log" 2>&1; fi; $(container_cli) rm -f "$$redis" >/dev/null 2>&1' EXIT; \
-	$(container_cli) run -d --label ncmake --name "$$redis" -e AIO_LOG_LEVEL=warn $(profile_redis_image) >/dev/null && \
+	$(container_cli) run -d --label ncmake --name "$$redis" $(container_dns) -e AIO_LOG_LEVEL=warn $(profile_redis_image) >/dev/null && \
 	$(install_container) --network container:"$$redis" $(install_image):$(install_tag) sh $(profile_dir)/profile.sh '$(app_id)' $(profile_dir)/$(install_tag) $(profile_rounds)
 
 deps-audit: check-app
