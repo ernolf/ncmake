@@ -396,6 +396,21 @@ app_mount  = -v "$(if $(app_rel),$(app_top),$(CURDIR))":/app -w $(app_path)
 # RUNTIME=bare. It is empty; the build sets it to retry.sh with --when (see build).
 container_try =
 
+# Some GitHub-hosted runners answer api.github.com with 127.0.0.2, a proxy that
+# listens on the host (actions/runner-images#15583). Rootless podman and docker
+# hand that answer to the container, where the address is the container itself,
+# and every connection is refused. Where the host resolves the name to a loopback
+# address, container_dns names the first name server of the host that is none, as
+# those runners configure for rootful docker. It is empty anywhere else, and asked
+# once per make. A container that joins the network of another cannot take the
+# option; it has the resolver of the one it joins.
+container_dns = $(eval container_dns := $$(container_dns_find))$(container_dns)
+container_dns_find = $(shell set -- $$(getent ahostsv4 api.github.com 2>/dev/null); \
+	case "$$1" in (127.*) ;; (*) exit 0 ;; esac; \
+	dns=$$(cat /etc/resolv.conf /run/systemd/resolve/resolv.conf 2>/dev/null | awk '$$1 == "nameserver" && $$2 ~ /^[0-9.]+$$/ && $$2 !~ /^127[.]/ { print $$2; exit }'); \
+	if [ -n "$$dns" ]; then echo "==> api.github.com is $$1 on this host, which no container reaches; containers ask the name server $$dns" >&2; echo "--dns=$$dns"; \
+	else echo "WARNING: api.github.com is $$1 on this host, which no container reaches, and the host names no other name server" >&2; fi)
+
 ifeq ($(RUNTIME),bare)
   php_run   = $(container_try) sh -lc
   node_run  = $(container_try) sh -lc
@@ -406,10 +421,10 @@ else ifeq ($(RUNTIME),none)
   reuse_run = $(no_runtime)
 else ifeq ($(RUNTIME),podman)
   container_cli = podman
-  container     = $(container_try) podman run --rm --label ncmake $(app_mount)
+  container     = $(container_try) podman run --rm --label ncmake $(container_dns) $(app_mount)
 else ifeq ($(RUNTIME),docker-rootless)
   container_cli = docker
-  container     = $(container_try) docker run --rm --label ncmake $(app_mount)
+  container     = $(container_try) docker run --rm --label ncmake $(container_dns) $(app_mount)
 else ifeq ($(RUNTIME),docker)
   container_cli  = docker
   container_user = $(shell id -u):$(shell id -g)
