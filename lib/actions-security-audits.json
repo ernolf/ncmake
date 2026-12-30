@@ -46,6 +46,7 @@
     "unsound-condition": "attack",
     "unsound-contains": "attack",
     "unsound-ternary": "hardening",
-    "use-trusted-publishing": "hardening"
+    "use-trusted-publishing": "hardening",
+    "weak-keygen": "hardening"
   }
 }
